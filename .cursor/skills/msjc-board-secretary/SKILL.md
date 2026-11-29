@@ -60,17 +60,31 @@ If the user has edited the Minutes tab by hand, those edits are the current text
 
 ### Executive session
 
-The meeting has two note sets. Open business is on Notes. The executive session has its own notes, usually the Executive Session tab. Write those notes in full. Keep names, amounts, and who said what. Do not anonymize them, and do not replace a named remark with a neutral summary.
+The meeting has two note sets. Open business is on Notes. The executive session has its own notes, usually the Executive Session tab.
 
-The full minutes include that text under the agenda item, between the motion to enter executive session and this paragraph:
+Record events in the order they occurred. Do not reorder votes to make redaction easier.
+
+Do not paste a confidential pre-read, case-file timeline, or email log into the open portion of the minutes, and do not title a public section `Confidential`. Do not insert a literal `Executive Session Start` heading; the enter motion is the start marker.
+
+Use this order in the full (with-executive-session) minutes:
+
+1. The motion to enter executive session, with mover, seconder if one was recorded, and `Motion Passes.` if it passed. Do not invent a seconder.
+2. The confidential discussion, under short topic labels (level 0) and concise outcome bullets beneath them.
+3. Formal motions and votes that were actually taken during the session, each with mover, seconder if recorded, and a verdict, in the order they occurred.
+4. The motion to leave executive session, if that vote happened, with the same motion rules. This motion is part of the session. Never place it after the end marker.
+5. The italic paragraph `Executive session concluded`. The writer italicizes that whole line. A full rewrite keeps the italic. This line is the end marker.
 
 ```json
 {"kind": "paragraph", "text": "Executive session concluded", "italic": true}
 ```
 
-The writer italicizes that whole line. A full rewrite keeps the italic. A formal motion that must appear in the redacted minutes sits after that line.
+6. Only business that actually took place after the board returned to open session.
 
-The redacted minutes are the full minutes with the interior of each session deleted. Do not fold the Executive Session tab into the redacted Minutes tab. If the open Notes only record the enter motion, the redacted tab gets that motion and the italic line `Executive session concluded`, and nothing said inside the session.
+If it is unclear whether a vote was taken before or after leaving, flag it. Do not invent an order.
+
+The redacted minutes keep that same chronology. Delete the confidential discussion. Keep the enter motion, any in-session actions that may properly be disclosed, the leave motion, and the italic `Executive session concluded` line. Do not move in-session votes below the marker, which would make them look like open-session business. Do not fold the Executive Session tab into the redacted Minutes tab. If the open Notes only record the enter motion, the redacted tab gets that motion, the leave motion if one was made, and the italic line.
+
+RONR 48:2 says ordinary minutes record what was done, not what was said. How much discussion the restricted full document retains is a board choice; do not treat "name everyone and never anonymize" as required. The open or redacted copy of a sensitive item (for example a grievance) should stay decision-focused: the question before the board, any policy section that requires a vote, and the motions. Incident-level narrative belongs in the restricted record. Executive-session minutes are normally approved in executive session (RONR 9:27).
 
 ## Limits
 
@@ -81,9 +95,14 @@ The redacted minutes are the full minutes with the interior of each session dele
 - The last three sections are always Old Business, New Business, and Adjournment. Under an empty one, the body is `None.`
 - Under Committee Items, standard sub-headings are Events Committee, Education Committee, Gabbai Committee, and Growth Committee. A topic that does not fit gets its own sub-heading in the notes' words.
 - Presenter line: `Presented by Alex Rivera.` Immediately under the section. Name only the person who presented, not people who spoke, asked questions, or weighed in. When the notes name a presenter, use that. When the notes do not name a presenter, omit the line. Do not keep a presenter line carried over from the skeleton or the Minutes tab.
-- A motion is one item: body plus optional `passes` or `fails`. Do not invent a mover, seconder, or verdict. Use the verdict the notes record. A seconded motion with no recorded result has no verdict. `passes` and `fails` both need a seconder or a recorded vote in the body. `fails` is only for a motion the notes record as voted down. A lack of a second, including `No one seconded` or `for lack of a second`, is not that vote. A named motion the notes leave unfinished, with no seconder and no vote, is still recorded, with no verdict. Say that in the body, for example `No second; not voted`. Do not write `Motion Fails.` or `Motion Passes.` for that motion. Leave a cut-off sentence cut off. Example body: `Alex Rivera moves to accept the March minutes. Jordan Hale seconds.`
+- A motion is one item: body plus optional `passes` or `fails`. House labels are `Motion Passes.`, `Motion Fails.`, and `No second.` (or `No second; not considered.`). Official RONR wording for the last is "died for lack of a second." Always include the period.
+- Record the disposition of every main motion that was made or otherwise disposed of. `Motion Fails.` is only for a motion the notes record as put to a vote and lost. A motion that died for lack of a second is `No second.`, never `Motion Fails.`
+- Record an unseconded main motion; do not omit it. Put `No second.` in the body and omit `verdict`.
+- If the notes show the motion passed but do not name a seconder, write `Motion Passes.` and do not invent a seconder. A missing seconder does not invalidate an adoption the assembly actually voted on, and a small board under RONR may not require seconds. Use `No second.` only when the notes show the motion died for lack of a second, not merely because no seconder's name was written down.
+- If the notes leave the outcome unclear, do not invent a verdict. Flag it for the secretary (for example `outcome unconfirmed`) instead of leaving a silent gap.
+- Do not invent a mover, seconder, or verdict. Replace a placeholder mover such as `XXX` with the mover named in the notes. Leave a cut-off sentence cut off. Example body: `Alex Rivera moves to accept the March minutes. Jordan Hale seconds.`
 - Level 0 bullets are topic labels (`Hall rental`). Level 1 is one outcome sentence. Keep the name of anyone the notes credit. Merge only consecutive turns by the same person, or turns that state the same outcome, and still name them.
-- A speaker-less line that only continues the previous bullet is one level deeper. The next named speaker returns to the parent level.
+- A speaker-less line that only continues the previous bullet is one level deeper. Nest a named answer one level under the question it responds to, and keep the name in the answer. A new point from a named speaker returns to the parent level.
 - Do not put bold category labels inside bullet sentences. Fold the idea into the sentence.
 - Repeat the antecedent instead of a dangling "it" when it points at a policy, document, or named item (`the volunteer schedule should be posted`).
 - Write `re-sent`, not `resent`. Capitalize named ritual occasions (`Seuda Shlishit`, `Mincha`).
@@ -91,7 +110,19 @@ The redacted minutes are the full minutes with the interior of each session dele
 - Notes order wins over the pre-meeting skeleton. A topic the notes nest under Executive Director Update, such as the boiler, stays in that section.
 - In this congregation, the program called groups is youth groups. That includes Friday night, Yom Kippur, group leaders, and the groups budget. Leave a WhatsApp group, or any other group that is not that program, unchanged.
 - Before expanding a name, read `Sensitive/msjc/roster.md`. That file is local only.
-- When the notes include a pasted proposal and say to record the purpose items, write each purpose. Do not reprint the full current and proposed quotations. Replace a placeholder mover such as `XXX` with the mover named in the notes. If a purpose sentence is cut off in the notes, leave it cut off.
+- When the notes include a pasted proposal and say to record the purpose items, write each purpose. Do not reprint the full current and proposed quotations. If a purpose sentence is cut off in the notes, leave it cut off.
+
+### Minutes voice and structure
+
+- Minutes record what was done. This board also records concise attributed discussion as house style. Do not turn the minutes into a transcript.
+- Nest a named answer one level under the question it responds to, and keep the name in the answer. A new point from a named speaker returns to the parent level.
+- Prefer past tense for discussion: `said`, `asked`, `noted`. Use `agreed` only when there was actual agreement. Keep present tense for adopted policy language.
+- Credit the person who actually proposed or presented the item. If a draft credits the wrong officer, check the notes before changing it.
+- Do not record officers-chat or email footnotes (`as confirmed in the officers chat on November 12`, `proposed rates from November 12`). If a prior action or procedural fact matters, write it as that fact, not as a chat citation.
+- For a continuing matter, open the public record with a short statement of prior board action, what is before the board, and any policy section that requires a vote. Do not number a complaint/appeal case file or paste a pre-read into the minutes.
+- If a reviewer does not remember a point, flag it and verify it against the secretary's notes. Do not silently delete or silently keep it. If it is still unsettled, resolve it when the minutes are approved.
+- House style examples, not standing law: put comparison figures in nested bullets under a lead-in; put an example idea one level under the ask and constraints under the example; split a packed section so each topic label matches its bullets (a boiler-permit finding does not belong under `HVAC system`); for a job opening, use `an assistant` / `the assistant` until hired; a list of names (for example dinner honorees) can be a label per person with hanging details in a sub-bullet, written without first-person present tense.
+- After accepting suggestions, proofread for debris: double spaces, a period that splits a sentence (`going forward. and into the filings.`), and a leading space on a bullet.
 
 ## Reference
 
