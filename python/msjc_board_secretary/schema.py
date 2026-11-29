@@ -27,25 +27,14 @@ _SECONDER_NEGATION = re.compile(
     rf"\s+(?:seconds|seconded)\b"
     rf"|\b(?:seconds|seconded)\s+by\s+(?:no\s+one|nobody)\b"
 )
-# "did not vote" is the hole in "not voted" / "no vote". The contraction is
-# the same statement.
-_NO_VOTE = re.compile(
-    rf"(?i)\bnot\s+voted\b|\bno\s+vote\b|\bdid\s+not\s+vote\b|\bdid{_CONTRACTION_NT}\s+vote\b"
-)
-# Yeas, nays, "voted down", and "vote failed" are an explicit vote. "not",
-# "never", or "n't" immediately in front of "voted down" or "vote failed"
-# is the vote that phrase denies. Yea and nay are not part of that prefix
-# check: a tally still counts.
-_EXPLICIT_VOTE = re.compile(
-    r"(?i)\b(?P<phrase>voted\s+down|vote\s+failed)\b|\b(?:nay|nays|yea|yeas)\b"
-)
+# "voted down" and "vote failed" are a lost vote. "not", "never", or "n't"
+# immediately in front of that phrase is the vote that phrase denies.
+_LOST_VOTE = re.compile(r"(?i)\b(?P<phrase>voted\s+down|vote\s+failed)\b")
 _VOTE_NEGATION_PREFIX = re.compile(
     rf"(?i)(?:\b(?:not|never)|{_CONTRACTION_NT})\s+$"
 )
-# "motion failed" and "defeated" record a vote only inside a clause that does
-# not say the motion died for lack of a second. They must stay separate from
-# the explicit-vote pattern: a lack-of-second phrase does not cancel yea/nay
-# or "voted down".
+# "motion failed" and "defeated" record a lost vote only inside a clause that
+# does not say the motion died for lack of a second.
 _RECORDED_FAILURE = re.compile(r"(?i)\bmotion\s+fail(?:s|ed)\b|\bdefeated\b")
 _LACK_OF_SECOND = re.compile(
     r"(?i)\bwithout\s+a\s+second\b"
@@ -53,13 +42,24 @@ _LACK_OF_SECOND = re.compile(
     r"|\bwant\s+of\s+a\s+second\b"
     r"|\b(?:receive|get)\s+a\s+second\b"
 )
-# The pass pair of "motion fails" / "motion failed". "The motion passes."
-# and "Passed unanimously." earn either verdict. Bare "passed" earns
-# `passes` only; it is not a lost vote.
-_RECORDED_PASS = re.compile(
-    r"(?i)\bmotion\s+pass(?:es|ed)\b|\bpassed\s+unanimously\b"
+# House label `No second.` / `No second;`. Does not match "no second reading".
+_NO_SECOND_LABEL = re.compile(r"(?i)\bno\s+second(?:;|\.|$)")
+_FAILED_TO_PASS = re.compile(r"(?i)\bfailed\s+to\s+pass\b")
+# The motion's own outcome clause, not "passed to committee" or "passed in March".
+_OUTCOME_ADOPTION = re.compile(
+    r"(?i)^\s*"
+    r"(?:(?:the\s+)?motion\s+)?"
+    r"(?:it\s+)?"
+    r"(?:was\s+)?"
+    r"(?:passed|carried|adopted|approved)"
+    r"(?!\s+to\b)(?!\s+in\b)"
+    r"(?:\s+unanimously)?"
+    r"(?:\s*,?\s*\d[\d\s\-to]*)?"
+    r"\s*\.?\s*$"
 )
-_ADOPTION = re.compile(r"(?i)\bpassed\b")
+_OUTCOME_MOTION_PASS = re.compile(
+    r"(?i)^\s*(?:the\s+)?motion\s+pass(?:es|ed)\b(?!\s+to\b)(?!\s+in\b)"
+)
 _CLAUSE_BREAK = frozenset(".!?;\n")
 BULLET_LEVELS = frozenset({0, 1, 2, 3})
 
@@ -143,36 +143,50 @@ def _clause_span(body: str, index: int) -> tuple[int, int]:
     return start, len(body)
 
 
-def _has_explicit_vote(body: str) -> bool:
-    for match in _EXPLICIT_VOTE.finditer(body):
-        if match.group("phrase") is None:
-            return True
-        if _VOTE_NEGATION_PREFIX.search(body[: match.start()]):
+def _clauses(body: str) -> tuple[str, ...]:
+    parts: list[str] = []
+    start = 0
+    for position, char in enumerate(body):
+        if char not in _CLAUSE_BREAK:
             continue
+        parts.append(body[start:position])
+        start = position + 1
+    parts.append(body[start:])
+    return tuple(part for part in parts if part.strip())
+
+
+def _has_no_second_disposition(body: str) -> bool:
+    """True when the notes show the motion died for lack of a second."""
+    if _NO_SECOND_LABEL.search(body) or _LACK_OF_SECOND.search(body):
         return True
-    return False
-
-
-def _phrase_is_affirmed(body: str, match: re.Match[str]) -> bool:
-    return _VOTE_NEGATION_PREFIX.search(body[: match.start()]) is None
-
-
-def _has_recorded_pass(body: str) -> bool:
-    """A pass phrase with not, never, or n't immediately in front is not a vote."""
-    return any(_phrase_is_affirmed(body, match) for match in _RECORDED_PASS.finditer(body))
+    hits = list(_SECONDER.finditer(body))
+    if not hits:
+        return False
+    return _seconder_hit_is_negated(body, hits[-1])
 
 
 def _has_recorded_adoption(body: str) -> bool:
-    """The notes record that the motion passed, including bare `Passed.`
+    """True when a clause records this motion's adoption.
 
-    A missing seconder does not block this. `not passed` does.
+    `passed to committee`, `passed in March`, `not passed`, and
+    `failed to pass` are not adoptions. A no-second death vetoes first.
     """
-    if _has_recorded_pass(body):
+    if _has_no_second_disposition(body) or _FAILED_TO_PASS.search(body):
+        return False
+    for clause in _clauses(body):
+        if _OUTCOME_MOTION_PASS.match(clause) or _OUTCOME_ADOPTION.match(clause):
+            return True
+    return False
+
+
+def _has_recorded_loss(body: str) -> bool:
+    """True when the notes record that this motion was put to a vote and lost."""
+    if _has_no_second_disposition(body):
+        return False
+    for match in _LOST_VOTE.finditer(body):
+        if _VOTE_NEGATION_PREFIX.search(body[: match.start()]):
+            continue
         return True
-    return any(_phrase_is_affirmed(body, match) for match in _ADOPTION.finditer(body))
-
-
-def _failure_earns_verdict(body: str) -> bool:
     for match in _RECORDED_FAILURE.finditer(body):
         start, end = _clause_span(body, match.start())
         if _LACK_OF_SECOND.search(body[start:end]):
@@ -192,48 +206,36 @@ def _seconder_hit_is_negated(body: str, match: re.Match[str]) -> bool:
     return False
 
 
-def _seconder_earns_verdict(body: str) -> bool:
-    """The last seconder hit is the one the minutes settle on.
-
-    "No one seconded at first. Jordan Hale later seconds." earns.
-    "Jordan Hale seconds the motion. It was not seconded." does not.
-    Negation is judged inside that hit's clause, so "no second reading"
-    in an earlier clause does not swallow a later "seconds".
-    """
-    hits = list(_SECONDER.finditer(body))
-    if not hits:
-        return False
-    return not _seconder_hit_is_negated(body, hits[-1])
-
-
-def motion_verdict_is_earned(body: str) -> bool:
-    """True when `fails` records a seconded motion or a vote.
-
-    "Motion Fails." is the board's line for a motion that was voted down.
-    A body with no seconder and no vote, including "No second; not voted"
-    and "No one seconded.", is not that line. A lack-of-second phrase is
-    not itself a vote, so "motion fails" and "defeated" do not earn a
-    verdict in a clause that says the motion died for want of a second.
-    "did not vote" blocks a seconder. It does not block an explicit vote
-    or a recorded pass. Bare "Passed." is not this function: use
-    `motion_passes_is_earned`.
-    """
-    if _has_explicit_vote(body) or _has_recorded_pass(body) or _failure_earns_verdict(body):
-        return True
-    if _NO_VOTE.search(body):
-        return False
-    return _seconder_earns_verdict(body)
-
-
 def motion_passes_is_earned(body: str) -> bool:
     """True when `passes` may render `Motion Passes.`
 
-    A named seconder is not required. Bare `Passed.` is enough. A motion
-    that died for lack of a second is not an adoption.
+    Needs adoption evidence in this motion's outcome clause. A seconder
+    alone is not enough. A no-second death is not an adoption.
     """
-    if _has_recorded_adoption(body):
-        return True
-    return motion_verdict_is_earned(body)
+    return _has_recorded_adoption(body)
+
+
+def motion_fails_is_earned(body: str) -> bool:
+    """True when `fails` may render `Motion Fails.`
+
+    Needs a recorded lost vote. A seconder alone is not enough. A
+    no-second death is not `Motion Fails.`
+    """
+    return _has_recorded_loss(body)
+
+
+def motion_verdict_is_earned(body: str, verdict: str | None = None) -> bool:
+    """True when `verdict` matches a recorded outcome in `body`.
+
+    A seconder alone earns no verdict. `passes` needs adoption evidence.
+    `fails` needs a recorded lost vote. A no-second death earns neither.
+    When `verdict` is omitted, True if either outcome is earned.
+    """
+    if verdict == "passes":
+        return motion_passes_is_earned(body)
+    if verdict == "fails":
+        return motion_fails_is_earned(body)
+    return motion_passes_is_earned(body) or motion_fails_is_earned(body)
 
 
 def _reject_unknown(obj: dict[str, Any], allowed: frozenset[str], label: str) -> None:
@@ -315,14 +317,13 @@ def _parse_item(raw: Any, index: int) -> MinutesItem:
         body = _require_str(obj.get("body"), f"{label}.body")
         if verdict == "passes" and not motion_passes_is_earned(body):
             raise SchemaError(
-                f"{label}.verdict passes needs a recorded adoption, a seconder, "
-                "or a recorded vote; a motion with no seconder and no vote has "
-                "no verdict"
+                f"{label}.verdict passes needs a recorded adoption; "
+                "a no-second death and an unclear outcome have no verdict"
             )
-        if verdict == "fails" and not motion_verdict_is_earned(body):
+        if verdict == "fails" and not motion_fails_is_earned(body):
             raise SchemaError(
-                f"{label}.verdict fails needs a seconder or a recorded vote; "
-                "a motion with no seconder and no vote has no verdict"
+                f"{label}.verdict fails needs a recorded lost vote; "
+                "a no-second death is not Motion Fails"
             )
         return MinutesItem(
             kind=kind,

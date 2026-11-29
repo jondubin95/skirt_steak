@@ -43,7 +43,7 @@ Notes are a transcript. Minutes are one bullet per point.
 - Level 1 states the outcome and keeps the roster name of anyone the notes credit. Merge only consecutive turns by the same person, or turns that state the same outcome, into one sentence that still names them.
 - A line with no speaker stays unattributed. Do not collapse several people's distinct positions into one nameless bullet.
 - Drop placeholder lines. Do not write a bullet that says the notes omitted something.
-- A speaker-less line that only continues the previous bullet is one level deeper. Nest a named answer one level under the question it responds to, and keep the name in the answer. A new point from a named speaker returns to the parent level.
+- Nesting: see SKILL.md, Minutes voice and structure.
 - If "it" points at a policy, document, or named item, repeat that name.
 - House style: `re-sent`, not `resent`. Capitalize named ritual occasions (`Seuda Shlishit`, `Mincha`). The attendance label is `In attendance:`, without `(In Person)`.
 
@@ -70,17 +70,15 @@ Under Committee Items, standard labels are Events Committee, Education Committee
 
 ## Motions
 
-One `motion` item. Do not invent a mover, seconder, or verdict. Replace a placeholder mover such as `XXX` with the mover named in the notes.
+One `motion` item. House labels and verdicts: see SKILL.md, Motions. `verdict` `"passes"` and `"fails"` render `Motion Passes.` and `Motion Fails.` Put `No second.` in the body and omit `verdict`.
 
 ```json
 {
   "kind": "motion",
-  "body": "Alex Rivera moves to accept the March minutes. Jordan Hale seconds.",
+  "body": "Alex Rivera moves to accept the March minutes. Jordan Hale seconds. Passed.",
   "verdict": "passes"
 }
 ```
-
-House labels are `Motion Passes.`, `Motion Fails.`, and `No second.` (or `No second; not considered.`). Always include the period. `verdict` `"passes"` and `"fails"` render the first two. Put `No second.` in the body and omit `verdict`. `fails` is only for a motion the notes record as put to a vote and lost. Record an unseconded main motion; do not omit it. If the notes show the motion passed but do not name a seconder, write `Motion Passes.` and do not invent a seconder. Use `No second.` only when the notes show the motion died for lack of a second. If the outcome is unclear, flag it (for example `outcome unconfirmed`); do not invent a verdict.
 
 ## Names
 
@@ -115,7 +113,7 @@ Semantic items (heading text only; the Roman glyph is not in the JSON):
 ```json
 {"kind": "section", "title": "Accept Minutes"}
 {"kind": "presenter", "text": "Presented by Alex Rivera."}
-{"kind": "motion", "body": "Alex Rivera moves to accept the March minutes. Jordan Hale seconds.", "verdict": "passes"}
+{"kind": "motion", "body": "Alex Rivera moves to accept the March minutes. Jordan Hale seconds. Passed.", "verdict": "passes"}
 ```
 
 The presenter line names only Alex Rivera. Jordan Hale seconded and is not a second presenter. If that first note line were missing, omit the presenter item.

@@ -45,7 +45,7 @@ class BuilderTests(unittest.TestCase):
                 "items": [
                     {
                         "kind": "motion",
-                        "body": "Alex Rivera moves to adjourn. Jordan Hale seconds.",
+                        "body": "Alex Rivera moves to adjourn. Jordan Hale seconds. Passed.",
                         "verdict": "passes",
                     }
                 ],
