@@ -53,11 +53,13 @@ _LACK_OF_SECOND = re.compile(
     r"|\bwant\s+of\s+a\s+second\b"
     r"|\b(?:receive|get)\s+a\s+second\b"
 )
-# The pass pair of "motion fails" / "motion failed". Bare "passed" is not a
-# recorded vote. "Passed unanimously." is.
+# The pass pair of "motion fails" / "motion failed". "The motion passes."
+# and "Passed unanimously." earn either verdict. Bare "passed" earns
+# `passes` only; it is not a lost vote.
 _RECORDED_PASS = re.compile(
     r"(?i)\bmotion\s+pass(?:es|ed)\b|\bpassed\s+unanimously\b"
 )
+_ADOPTION = re.compile(r"(?i)\bpassed\b")
 _CLAUSE_BREAK = frozenset(".!?;\n")
 BULLET_LEVELS = frozenset({0, 1, 2, 3})
 
@@ -151,13 +153,23 @@ def _has_explicit_vote(body: str) -> bool:
     return False
 
 
+def _phrase_is_affirmed(body: str, match: re.Match[str]) -> bool:
+    return _VOTE_NEGATION_PREFIX.search(body[: match.start()]) is None
+
+
 def _has_recorded_pass(body: str) -> bool:
     """A pass phrase with not, never, or n't immediately in front is not a vote."""
-    for match in _RECORDED_PASS.finditer(body):
-        if _VOTE_NEGATION_PREFIX.search(body[: match.start()]):
-            continue
+    return any(_phrase_is_affirmed(body, match) for match in _RECORDED_PASS.finditer(body))
+
+
+def _has_recorded_adoption(body: str) -> bool:
+    """The notes record that the motion passed, including bare `Passed.`
+
+    A missing seconder does not block this. `not passed` does.
+    """
+    if _has_recorded_pass(body):
         return True
-    return False
+    return any(_phrase_is_affirmed(body, match) for match in _ADOPTION.finditer(body))
 
 
 def _failure_earns_verdict(body: str) -> bool:
@@ -195,7 +207,7 @@ def _seconder_earns_verdict(body: str) -> bool:
 
 
 def motion_verdict_is_earned(body: str) -> bool:
-    """True when `passes` or `fails` records a seconded motion or a vote.
+    """True when `fails` records a seconded motion or a vote.
 
     "Motion Fails." is the board's line for a motion that was voted down.
     A body with no seconder and no vote, including "No second; not voted"
@@ -203,13 +215,25 @@ def motion_verdict_is_earned(body: str) -> bool:
     not itself a vote, so "motion fails" and "defeated" do not earn a
     verdict in a clause that says the motion died for want of a second.
     "did not vote" blocks a seconder. It does not block an explicit vote
-    or a recorded pass.
+    or a recorded pass. Bare "Passed." is not this function: use
+    `motion_passes_is_earned`.
     """
     if _has_explicit_vote(body) or _has_recorded_pass(body) or _failure_earns_verdict(body):
         return True
     if _NO_VOTE.search(body):
         return False
     return _seconder_earns_verdict(body)
+
+
+def motion_passes_is_earned(body: str) -> bool:
+    """True when `passes` may render `Motion Passes.`
+
+    A named seconder is not required. Bare `Passed.` is enough. A motion
+    that died for lack of a second is not an adoption.
+    """
+    if _has_recorded_adoption(body):
+        return True
+    return motion_verdict_is_earned(body)
 
 
 def _reject_unknown(obj: dict[str, Any], allowed: frozenset[str], label: str) -> None:
@@ -289,9 +313,15 @@ def _parse_item(raw: Any, index: int) -> MinutesItem:
         if verdict is not None and verdict not in VERDICTS:
             raise SchemaError(f"{label}.verdict must be one of {sorted(VERDICTS)}")
         body = _require_str(obj.get("body"), f"{label}.body")
-        if verdict is not None and not motion_verdict_is_earned(body):
+        if verdict == "passes" and not motion_passes_is_earned(body):
             raise SchemaError(
-                f"{label}.verdict {verdict} needs a seconder or a recorded vote; "
+                f"{label}.verdict passes needs a recorded adoption, a seconder, "
+                "or a recorded vote; a motion with no seconder and no vote has "
+                "no verdict"
+            )
+        if verdict == "fails" and not motion_verdict_is_earned(body):
+            raise SchemaError(
+                f"{label}.verdict fails needs a seconder or a recorded vote; "
                 "a motion with no seconder and no vote has no verdict"
             )
         return MinutesItem(

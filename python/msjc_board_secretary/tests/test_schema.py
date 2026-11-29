@@ -17,6 +17,7 @@ from msjc_board_secretary.schema import (  # noqa: E402
     load_minutes_document,
     minutes_phrase_errors,
     minutes_shape_errors,
+    motion_passes_is_earned,
     motion_verdict_is_earned,
     validate_target_identity,
     validate_write_guards,
@@ -230,9 +231,6 @@ class SchemaTests(unittest.TestCase):
             "We didn't vote. Jordan Hale seconds.",
             "We didn\u2019t vote. Jordan Hale seconds.",
             "Jordan Hale seconds. No vote was taken.",
-            "Passed.",
-            "It passed.",
-            "It passed, 4 to 3.",
             "It failed, 4 to 3.",
         )
         for body in bodies:
@@ -259,6 +257,63 @@ class SchemaTests(unittest.TestCase):
             }
         )
         self.assertIsNone(unfinished.items[0].verdict)
+
+    def test_passes_without_named_seconder_when_notes_record_adoption(self) -> None:
+        bodies = (
+            "Alex Rivera moves to raise dues. Passed.",
+            "Passed.",
+            "It passed.",
+            "It passed, 4 to 3.",
+        )
+        for body in bodies:
+            self.assertTrue(motion_passes_is_earned(body), body)
+            self.assertFalse(motion_verdict_is_earned(body), body)
+            doc = load_minutes_document(
+                {
+                    "schemaVersion": 1,
+                    "items": [{"kind": "motion", "body": body, "verdict": "passes"}],
+                }
+            )
+            self.assertEqual(doc.items[0].verdict, "passes", body)
+            self.assertNotIn("seconds", doc.items[0].body)
+            self.assertNotIn("seconded", doc.items[0].body.casefold())
+            with self.assertRaises(SchemaError) as caught:
+                load_minutes_document(
+                    {
+                        "schemaVersion": 1,
+                        "items": [{"kind": "motion", "body": body, "verdict": "fails"}],
+                    }
+                )
+            self.assertIn("fails", str(caught.exception))
+
+    def test_passes_refused_when_outcome_unclear_or_no_second(self) -> None:
+        bodies = (
+            "Alex Rivera moves to raise dues.",
+            "Alex Rivera moves to raise dues. outcome unconfirmed",
+            "Alex Rivera moves to raise dues. No second.",
+            "Alex Rivera moves to raise dues. No second; not considered.",
+            "Alex Rivera moves to raise dues. No second; not voted",
+            "Alex Rivera moves to raise dues. No one seconded.",
+            "The motion died without a second.",
+            "Motion fails for lack of a second.",
+        )
+        for body in bodies:
+            self.assertFalse(motion_passes_is_earned(body), body)
+            with self.assertRaises(SchemaError) as caught:
+                load_minutes_document(
+                    {
+                        "schemaVersion": 1,
+                        "items": [{"kind": "motion", "body": body, "verdict": "passes"}],
+                    }
+                )
+            self.assertIn("passes", str(caught.exception))
+            no_second = load_minutes_document(
+                {
+                    "schemaVersion": 1,
+                    "items": [{"kind": "motion", "body": body}],
+                }
+            )
+            self.assertIsNone(no_second.items[0].verdict, body)
 
     def _attendance_doc(
         self,

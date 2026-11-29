@@ -62,6 +62,24 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(bolds[0].end, docs_len("Motion"))
         self.assertEqual(bolds[-1].start, width - docs_len("Motion Passes."))
 
+    def test_motion_passes_without_named_seconder(self) -> None:
+        doc = load_minutes_document(
+            {
+                "schemaVersion": 1,
+                "items": [
+                    {
+                        "kind": "motion",
+                        "body": "Alex Rivera moves to adjourn. Passed.",
+                        "verdict": "passes",
+                    }
+                ],
+            }
+        )
+        motion = next(p for p in document_to_paragraphs(doc) if p.kind == "motion")
+        self.assertTrue(motion.text.endswith("Motion Passes."))
+        self.assertNotIn("seconds", motion.text)
+        self.assertNotIn("seconded", motion.text.casefold())
+
     def test_roman_headings_are_one_list(self) -> None:
         paragraphs = document_to_paragraphs(_sample_doc())
         reqs = requests_for_replace("tab", 2, paragraphs)
