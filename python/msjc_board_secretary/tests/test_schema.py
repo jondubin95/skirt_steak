@@ -17,6 +17,8 @@ from msjc_board_secretary.schema import (  # noqa: E402
     load_minutes_document,
     minutes_phrase_errors,
     minutes_shape_errors,
+    motion_fails_is_earned,
+    motion_passes_is_earned,
     motion_verdict_is_earned,
     validate_target_identity,
     validate_write_guards,
@@ -156,49 +158,109 @@ class SchemaTests(unittest.TestCase):
                 }
             )
 
-    def test_verdict_requires_a_seconder_or_a_recorded_vote(self) -> None:
-        earned = (
+    def _refuse_verdict(self, body: str, verdict: str) -> str:
+        with self.assertRaises(SchemaError) as caught:
+            load_minutes_document(
+                {
+                    "schemaVersion": 1,
+                    "items": [{"kind": "motion", "body": body, "verdict": verdict}],
+                }
+            )
+        self.assertIn(verdict, str(caught.exception))
+        return str(caught.exception)
+
+    def test_seconder_alone_earns_no_verdict(self) -> None:
+        bodies = (
             "Alex Rivera moves to raise dues. Jordan Hale seconds.",
             "Jordan Hale seconds.",
             "Alex Rivera moves to raise dues. Jordan Hale seconded.",
-            "Alex Rivera moves to raise dues. Voted down.",
-            "Voted down.",
-            "vote failed",
-            "Alex Rivera moves to raise dues. The vote failed.",
-            "Alex Rivera moves to raise dues. 3 yeas and 4 nays.",
-            "Motion fails for lack of a second. Voted down, 1 yea to 6 nays.",
             "No one seconded at first. Jordan Hale later seconds.",
             "No second reading was required. Jordan Hale seconds.",
             "There is no second location. Jordan Hale seconds.",
-            "Motion fails for lack of a second. Jordan Hale seconds.",
+        )
+        for body in bodies:
+            self.assertFalse(motion_verdict_is_earned(body), body)
+            self.assertFalse(motion_passes_is_earned(body), body)
+            self.assertFalse(motion_fails_is_earned(body), body)
+            for verdict in ("passes", "fails"):
+                self._refuse_verdict(body, verdict)
+            doc = load_minutes_document(
+                {"schemaVersion": 1, "items": [{"kind": "motion", "body": body}]}
+            )
+            self.assertIsNone(doc.items[0].verdict, body)
+
+    def test_passes_needs_adoption_and_fails_needs_a_lost_vote(self) -> None:
+        adoptions = (
+            "Alex Rivera moves to raise dues. Jordan Hale seconds. Passed.",
             "Motion passes.",
             "The motion passes.",
             "The motion passed, 7-0.",
             "Passed unanimously.",
+            "Alex Rivera moves to raise dues. Passed.",
+            "Passed.",
+            "It passed.",
+            "It passed, 4 to 3.",
+            "Carried.",
+            "The motion was adopted.",
+            "The motion was approved.",
+            "Approved.",
+        )
+        for body in adoptions:
+            self.assertTrue(motion_passes_is_earned(body), body)
+            self.assertFalse(motion_fails_is_earned(body), body)
+            doc = load_minutes_document(
+                {
+                    "schemaVersion": 1,
+                    "items": [{"kind": "motion", "body": body, "verdict": "passes"}],
+                }
+            )
+            self.assertEqual(doc.items[0].verdict, "passes", body)
+            self._refuse_verdict(body, "fails")
+        losses = (
+            "Alex Rivera moves to raise dues. Voted down.",
+            "Voted down.",
+            "vote failed",
+            "Alex Rivera moves to raise dues. The vote failed.",
             "Motion fails.",
             "The motion failed, 4-3.",
         )
-        for body in earned:
-            self.assertTrue(motion_verdict_is_earned(body), body)
-            for verdict in ("passes", "fails"):
-                doc = load_minutes_document(
-                    {
-                        "schemaVersion": 1,
-                        "items": [{"kind": "motion", "body": body, "verdict": verdict}],
-                    }
-                )
-                self.assertEqual(doc.items[0].verdict, verdict, body)
+        for body in losses:
+            self.assertTrue(motion_fails_is_earned(body), body)
+            self.assertFalse(motion_passes_is_earned(body), body)
+            doc = load_minutes_document(
+                {
+                    "schemaVersion": 1,
+                    "items": [{"kind": "motion", "body": body, "verdict": "fails"}],
+                }
+            )
+            self.assertEqual(doc.items[0].verdict, "fails", body)
+            self._refuse_verdict(body, "passes")
 
-    def test_verdict_is_rejected_without_a_seconder_or_a_vote(self) -> None:
+    def test_adoption_is_this_motion_outcome_clause(self) -> None:
         bodies = (
-            "Alex Rivera moves to raise dues.",
+            "Alex Rivera moves to refer the item. It was passed to committee.",
+            "Alex Rivera moves to rescind the resolution passed in March.",
+            "The motion failed to pass.",
+            "not passed",
+            "The motion was not passed.",
+            "The motion was not passed unanimously.",
+            "not passed unanimously",
+        )
+        for body in bodies:
+            self.assertFalse(motion_passes_is_earned(body), body)
+            self._refuse_verdict(body, "passes")
+
+    def test_no_second_vetoes_adoption_and_loss_phrases(self) -> None:
+        bodies = (
+            "Alex Rivera moves to raise dues. No second. Passed.",
+            "No second; not considered. The motion was adopted.",
+            "Motion fails for lack of a second. Voted down, 1 yea to 6 nays.",
+            "Motion fails for lack of a second. Jordan Hale seconds.",
+            "Alex Rivera moves to raise dues. No second.",
+            "Alex Rivera moves to raise dues. No second; not considered.",
             "Alex Rivera moves to raise dues. No second; not voted",
-            "Alex Rivera moves to raise dues. No one seconds.",
             "Alex Rivera moves to raise dues. No one seconded.",
-            "Alex Rivera moves to raise dues. Nobody seconded it.",
-            "Alex Rivera moves to raise dues. It was never seconded.",
-            "Alex Rivera moves to raise dues. The motion died without a second.",
-            "Alex Rivera moves to raise dues. It failed without a second.",
+            "The motion died without a second.",
             "Motion fails for lack of a second.",
             "Defeated for lack of a second.",
             "The motion was not seconded.",
@@ -215,50 +277,40 @@ class SchemaTests(unittest.TestCase):
             "Motion fails for lack of the second.",
             "Motion fails for want of a second.",
             "Defeated for want of a second.",
+        )
+        for body in bodies:
+            self.assertFalse(motion_passes_is_earned(body), body)
+            self.assertFalse(motion_fails_is_earned(body), body)
+            for verdict in ("passes", "fails"):
+                self._refuse_verdict(body, verdict)
+            doc = load_minutes_document(
+                {"schemaVersion": 1, "items": [{"kind": "motion", "body": body}]}
+            )
+            self.assertIsNone(doc.items[0].verdict, body)
+
+    def test_unclear_outcome_has_no_verdict(self) -> None:
+        bodies = (
+            "Alex Rivera moves to raise dues.",
+            "Alex Rivera moves to raise dues. outcome unconfirmed",
+            "Alex Rivera moves to raise dues. 3 yeas and 4 nays.",
             "not voted down",
             "The motion was not voted down.",
-            "was not voted down",
             "never voted down",
             "The motion wasn't voted down.",
             "The motion wasn\u2019t voted down.",
             "not vote failed",
             "The vote not failed.",
-            "not passed unanimously",
-            "The motion was not passed unanimously.",
             "Jordan Hale seconds. We did not vote.",
             "We did not vote on it. Jordan Hale seconds.",
             "We didn't vote. Jordan Hale seconds.",
             "We didn\u2019t vote. Jordan Hale seconds.",
             "Jordan Hale seconds. No vote was taken.",
-            "Passed.",
-            "It passed.",
-            "It passed, 4 to 3.",
             "It failed, 4 to 3.",
         )
         for body in bodies:
             self.assertFalse(motion_verdict_is_earned(body), body)
             for verdict in ("passes", "fails"):
-                with self.assertRaises(SchemaError) as caught:
-                    load_minutes_document(
-                        {
-                            "schemaVersion": 1,
-                            "items": [{"kind": "motion", "body": body, "verdict": verdict}],
-                        }
-                    )
-                self.assertIn("no seconder and no vote", str(caught.exception))
-                self.assertIn(verdict, str(caught.exception))
-        unfinished = load_minutes_document(
-            {
-                "schemaVersion": 1,
-                "items": [
-                    {
-                        "kind": "motion",
-                        "body": "Alex Rivera moves to raise dues. No second; not voted",
-                    }
-                ],
-            }
-        )
-        self.assertIsNone(unfinished.items[0].verdict)
+                self._refuse_verdict(body, verdict)
 
     def _attendance_doc(
         self,
@@ -507,7 +559,7 @@ class SchemaTests(unittest.TestCase):
                 {"kind": "section", "title": "Adjournment"},
                 {
                     "kind": "motion",
-                    "body": "Alex Rivera moves to adjourn. Jordan Hale seconds.",
+                    "body": "Alex Rivera moves to adjourn. Jordan Hale seconds. Passed.",
                     "verdict": "passes",
                 },
             ],
