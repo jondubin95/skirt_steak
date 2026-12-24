@@ -195,3 +195,31 @@ class DraftCheckTests(unittest.TestCase):
             {"kind": "paragraph", "text": "Hello from the events committee."},
         )
         self.assertFalse(any("loaded or slangy" in warning for warning in warnings))
+
+    def test_minutes_style_slang_entries_are_warnings(self) -> None:
+        cases = (
+            ("Jordan Hale said gimme the hall key.", "gimme"),
+            ("Alex Rivera said the quote was dinged.", "dinged"),
+            ("Sam Ortiz said not to badger the vendor.", "badger"),
+            ("Jordan Hale said the vendor was badgered.", "badgered"),
+            ("Alex Rivera said the badgering should stop.", "badgering"),
+            ("Sam Ortiz said the fees were nickel-and-diming.", "nickel-and-diming"),
+            ("Jordan Hale said the fees were nickel and diming.", "nickel and diming"),
+        )
+        for text, entry in cases:
+            warnings = _warnings({"kind": "bullet", "level": 1, "text": text})
+            self.assertTrue(
+                any(entry in warning and "loaded or slangy" in warning for warning in warnings),
+                text,
+            )
+
+    def test_longer_word_containing_a_slang_entry_is_not_flagged(self) -> None:
+        warnings = _warnings(
+            {
+                "kind": "bullet",
+                "level": 1,
+                "text": "Jordan Hale said the badgeredquote was late.",
+            },
+            {"kind": "paragraph", "text": "Alex Rivera asked for a gimmee key."},
+        )
+        self.assertFalse(any("loaded or slangy" in warning for warning in warnings))

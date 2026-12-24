@@ -17,14 +17,21 @@ from .schema import (
 # Edit this list when a word should or should not be flagged.
 # A hit is a warning only. A flagged word can be legitimate in context.
 LOADED_OR_SLANG_WORDS = (
+    "badger",
+    "badgered",
+    "badgering",
     "crap",
     "damn",
+    "dinged",
+    "gimme",
     "gonna",
     "gotta",
     "idiot",
     "jerk",
     "kinda",
     "lol",
+    "nickel and diming",
+    "nickel-and-diming",
     "stupid",
     "wanna",
 )
