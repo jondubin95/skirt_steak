@@ -47,7 +47,7 @@ Keep pull request 30 reviewable on `cursor/board-secretary-draft-check-ecce`. Th
 - `python/msjc_board_secretary/builder.py`
 - `python/msjc_board_secretary/write_tab.py`
 - `python/msjc_board_secretary/schema.py`
-- Previous head: `handoffs/archive/msjc-board-secretary/20261224-2039-msjc-board-secretary.md`
+- Previous head: `20261224-2039-msjc-board-secretary.md`
 - Pull request: https://github.com/jondubin95/skirt_steak/pull/30
 
 ## Next Best Actions
