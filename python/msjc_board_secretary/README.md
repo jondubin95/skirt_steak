@@ -29,13 +29,13 @@ A write also needs all of:
 
 Before a dry-run or a write, the script refuses an absent person credited with a speaking part (the whole name only; mentioning them is allowed), a `___` or `XXX` placeholder, an attendance label other than `In attendance:`, a presenter line that is not `Presented by <name>.`, a markdown or Roman heading in a section title, or closing sections other than Old Business, New Business, and Adjournment. An empty attendance label fails the JSON load. An empty closing section is the paragraph `None.` exactly. A whitespace near-miss is refused. The check does not guess what the meeting will discuss. Draft-check warnings print on the dry-run and, on a write, on stderr. They do not refuse the write.
 
-Every `batchUpdate` sends `writeControl.requiredRevisionId` from the preceding read. If pass 1 succeeds and a later pass fails, re-run the same command. Pass 1 replaces the output tab, so the retry rebuilds it.
+Every `batchUpdate` sends `writeControl.requiredRevisionId` from the preceding read. Later passes re-read the document and refuse if the title or the pinned output tab changed. If pass 1 succeeds and a later pass fails, reread the live tab and reconcile intervening edits before re-running the same command. Pass 1 replaces the output tab, so a clean retry rebuilds it.
 
 Defaults: client JSON `Sensitive/credentials.json`, token `Sensitive/google/gdocs_token.json`. Override the token with `--token`. The CLI does not build a client file from environment variables.
 
 When a write says the Google token refresh failed, run `python python/msjc_board_secretary/reauth.py` from the repo root and complete the sign-in prompt where it is shown. That replaces the token after sign-in succeeds and leaves the previous file in place if the prompt is closed. Do not replace `credentials.json` unless the message says the client itself is invalid. Do not hand the command off.
 
-A one-phrase change uses `--replace` instead of rebuilding the tab. The file is private JSON with `find` and `replaceWith`. Pass `--write`, `--document-id`, `--expected-document-title`, and `--output-tab`. The phrase must occur once on that tab. Before credentials load, `replaceWith` is refused for a `___` placeholder, `XXX` in any capitalization, a leading markdown `#`, or a Roman heading marker at the start of the phrase. `See II. above` is allowed.
+A one-phrase change uses `--replace` instead of rebuilding the tab. The file is private JSON with `find` and `replaceWith`. Pass `--write`, `--document-id`, `--expected-document-title`, and `--output-tab`. The phrase must occur once on that tab, including table cells. The Notes tab is refused. The command inspects `occurrencesChanged` and fails unless Google reports one replacement. Before credentials load, `replaceWith` is refused for a `___` placeholder, `XXX` in any capitalization, a leading markdown `#`, or a Roman heading marker at the start of the phrase. `See II. above` is allowed. Embedded paragraph breaks are refused in minutes JSON and in a replacement phrase.
 
 Stdout is a short summary (title, tab, request counts, URL). It does not print the minutes text.
 

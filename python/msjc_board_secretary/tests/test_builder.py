@@ -181,48 +181,43 @@ class BuilderTests(unittest.TestCase):
         ]
         self.assertEqual(styled[0]["endIndex"], 1 + docs_len(text))
 
-    def test_presenter_is_italic(self) -> None:
-        paragraphs = document_to_paragraphs(
-            load_minutes_document(
+    def test_presenter_and_italic_paragraph_are_italic(self) -> None:
+        cases = (
+            (
+                "presenter",
+                {"kind": "presenter", "text": "Presented by Alex Rivera."},
+                "Presented by Alex Rivera.",
+                None,
+            ),
+            (
+                "italic paragraph",
                 {
-                    "schemaVersion": 1,
-                    "items": [{"kind": "presenter", "text": "Presented by Alex Rivera."}],
-                }
-            )
+                    "kind": "paragraph",
+                    "text": "Executive session concluded",
+                    "italic": True,
+                },
+                "Executive session concluded",
+                1,
+            ),
         )
-        reqs = requests_for_replace("tab", 2, paragraphs)
-        italics = [
-            r
-            for r in reqs
-            if r.get("updateTextStyle", {}).get("textStyle", {}).get("italic") is True
-        ]
-        self.assertTrue(italics)
-
-    def test_italic_paragraph_is_italic(self) -> None:
-        paragraphs = document_to_paragraphs(
-            load_minutes_document(
-                {
-                    "schemaVersion": 1,
-                    "items": [
-                        {
-                            "kind": "paragraph",
-                            "text": "Executive session concluded",
-                            "italic": True,
-                        }
-                    ],
-                }
-            )
-        )
-        reqs = requests_for_replace("tab", 2, paragraphs)
-        italics = [
-            r
-            for r in reqs
-            if r.get("updateTextStyle", {}).get("textStyle", {}).get("italic") is True
-        ]
-        self.assertEqual(len(italics), 1)
-        style_range = italics[0]["updateTextStyle"]["range"]
-        self.assertEqual(style_range["startIndex"], 1)
-        self.assertEqual(style_range["endIndex"], 1 + docs_len("Executive session concluded"))
+        for label, item, text, expected_count in cases:
+            with self.subTest(label):
+                paragraphs = document_to_paragraphs(
+                    load_minutes_document({"schemaVersion": 1, "items": [item]})
+                )
+                reqs = requests_for_replace("tab", 2, paragraphs)
+                italics = [
+                    request
+                    for request in reqs
+                    if request.get("updateTextStyle", {}).get("textStyle", {}).get("italic")
+                    is True
+                ]
+                self.assertTrue(italics)
+                if expected_count is not None:
+                    self.assertEqual(len(italics), expected_count)
+                    style_range = italics[0]["updateTextStyle"]["range"]
+                    self.assertEqual(style_range["startIndex"], 1)
+                    self.assertEqual(style_range["endIndex"], 1 + docs_len(text))
 
 
 def _bullet_tab(text: str) -> dict:

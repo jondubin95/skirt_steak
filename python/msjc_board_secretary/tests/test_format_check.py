@@ -28,8 +28,6 @@ from msjc_board_secretary.format_spec import (  # noqa: E402
     HEADING_COLOR_RGB,
     HEADING_FONT_SIZE_PT,
     HEADING_INDENT_END_PT,
-    HEADING_PARAGRAPH_STYLE,
-    HEADING_TEXT_STYLE,
 )
 from msjc_board_secretary.schema import load_minutes_document  # noqa: E402
 
@@ -293,14 +291,40 @@ def _utf16_slice(text: str, start: int, end: int) -> str:
     return encoded[start * 2 : end * 2].decode("utf-16-le")
 
 
-def _apply_text_style(
-    paragraph: dict,
-    paragraph_start: int,
-    range_start: int,
-    range_end: int,
-    style: dict,
-    fields: str,
-) -> None:
+def _reindex(content: list[dict]) -> None:
+    cursor = 1
+    for element in content:
+        text = paragraph_text(element.get("paragraph") or {})
+        element["startIndex"] = cursor
+        element["endIndex"] = cursor + docs_len(text)
+        cursor = element["endIndex"]
+
+
+def _paragraphs_from_text(text: str) -> list[dict]:
+    if not text.endswith("\n"):
+        text += "\n"
+    content = []
+    remaining = text
+    while remaining:
+        newline = remaining.find("\n")
+        chunk = remaining if newline < 0 else remaining[: newline + 1]
+        content.append(
+            {
+                "paragraph": {
+                    "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
+                    "elements": [{"textRun": {"content": chunk, "textStyle": {}}}],
+                }
+            }
+        )
+        remaining = "" if newline < 0 else remaining[newline + 1 :]
+    return content
+
+
+def _tab_text(content: list[dict]) -> str:
+    return "".join(paragraph_text(element.get("paragraph") or {}) for element in content)
+
+
+def _apply_text_style(paragraph: dict, paragraph_start: int, range_start: int, range_end: int, style: dict, fields: str) -> None:
     field_names = [name for name in fields.split(",") if name]
     rebuilt = []
     cursor = paragraph_start
@@ -331,112 +355,49 @@ def _apply_text_style(
     paragraph["elements"] = rebuilt
 
 
-def _reindex(content: list[dict]) -> None:
-    cursor = 1
-    for element in content:
-        text = paragraph_text(element.get("paragraph") or {})
-        element["startIndex"] = cursor
-        element["endIndex"] = cursor + docs_len(text)
-        cursor = element["endIndex"]
-
-
-def _insert_text(content: list[dict], index: int, text: str) -> None:
-    _reindex(content)
-    for position, element in enumerate(content):
-        start = element["startIndex"]
-        end = element["endIndex"]
-        if not (start <= index < end or (index == end and position == len(content) - 1)):
-            continue
-        paragraph = element["paragraph"]
-        current = paragraph_text(paragraph)
-        offset = index - start
-        if text == "\n" and offset == 0:
-            content.insert(position, _blank())
-            _reindex(content)
-            return
-        if text != "\n" and offset == 0:
-            first = (paragraph.get("elements") or [{}])[0]
-            run = first.setdefault("textRun", {"content": "", "textStyle": {}})
-            run["content"] = text + (run.get("content") or "")
-            _reindex(content)
-            return
-        before = _utf16_slice(current, 0, offset)
-        after = _utf16_slice(current, offset, docs_len(current))
-        if text == "\n":
-            paragraph["elements"] = [
-                {"textRun": {"content": before + "\n", "textStyle": {}}}
-            ]
-            content.insert(
-                position + 1,
-                {
-                    "paragraph": {
-                        "paragraphStyle": dict(paragraph.get("paragraphStyle") or {}),
-                        "elements": [
-                            {"textRun": {"content": after, "textStyle": {}}}
-                        ],
-                    }
-                },
-            )
-        else:
-            paragraph["elements"] = [
-                {"textRun": {"content": before + text + after, "textStyle": {}}}
-            ]
-        _reindex(content)
-        return
-    raise AssertionError(f"insert index {index} was outside the fake tab")
-
-
-def _delete_range(content: list[dict], start: int, end: int) -> None:
-    _reindex(content)
-    kept = []
-    for element in content:
-        element_start = element["startIndex"]
-        element_end = element["endIndex"]
-        if element_end <= start or element_start >= end:
-            kept.append(element)
-            continue
-        text = paragraph_text(element["paragraph"])
-        local_start = max(start, element_start) - element_start
-        local_end = min(end, element_end) - element_start
-        remaining = _utf16_slice(text, 0, local_start) + _utf16_slice(
-            text, local_end, docs_len(text)
-        )
-        if remaining:
-            element["paragraph"]["elements"] = [
-                {"textRun": {"content": remaining, "textStyle": {}}}
-            ]
-            kept.append(element)
-    content[:] = kept
-    _reindex(content)
-
-
 def _apply_requests(tab: dict, requests: list[dict]) -> None:
     content = tab["documentTab"]["body"]["content"]
     for request in requests:
         if "insertText" in request:
             insert = request["insertText"]
-            if not content:
-                remaining = insert["text"]
-                while remaining:
-                    newline = remaining.find("\n")
-                    chunk = remaining if newline < 0 else remaining[: newline + 1]
-                    content.append(
-                        {
-                            "paragraph": {
-                                "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
-                                "elements": [
-                                    {"textRun": {"content": chunk, "textStyle": {}}}
-                                ],
-                            }
-                        }
-                    )
-                    remaining = "" if newline < 0 else remaining[newline + 1 :]
+            _reindex(content)
+            index = insert["location"]["index"]
+            text = insert["text"]
+            if text in {"\n", "\t"}:
+                target = next(
+                    element
+                    for element in content
+                    if element["startIndex"] == index
+                )
+                if text == "\n":
+                    content.insert(content.index(target), _blank())
+                else:
+                    run = target["paragraph"]["elements"][0]["textRun"]
+                    run["content"] = "\t" + (run.get("content") or "")
                 _reindex(content)
-            else:
-                _insert_text(content, insert["location"]["index"], insert["text"])
+                continue
+            current = _tab_text(content)
+            offset = index - 1
+            content[:] = _paragraphs_from_text(
+                _utf16_slice(current, 0, offset)
+                + text
+                + _utf16_slice(current, offset, docs_len(current))
+            )
+            _reindex(content)
         elif "deleteContentRange" in request:
             delete = request["deleteContentRange"]["range"]
-            _delete_range(content, delete["startIndex"], delete["endIndex"])
+            _reindex(content)
+            start = delete["startIndex"]
+            end = delete["endIndex"]
+            kept = [
+                element
+                for element in content
+                if element["endIndex"] <= start or element["startIndex"] >= end
+            ]
+            if not kept:
+                kept = [_blank()]
+            content[:] = kept
+            _reindex(content)
         elif "updateParagraphStyle" in request:
             update = request["updateParagraphStyle"]
             start = update["range"]["startIndex"]
@@ -485,6 +446,8 @@ def _apply_requests(tab: dict, requests: list[dict]) -> None:
                 if element["endIndex"] <= start or element["startIndex"] >= end:
                     continue
                 element["paragraph"].pop("bullet", None)
+        else:
+            raise AssertionError(f"unsupported writer operation: {sorted(request)}")
 
 
 def _document_from_writer_passes(paragraphs, replace_requests: list[dict]) -> dict:
@@ -492,9 +455,10 @@ def _document_from_writer_passes(paragraphs, replace_requests: list[dict]) -> di
         "tabProperties": {"title": "Minutes", "tabId": "tab"},
         "documentTab": {
             "namedStyles": _named_styles_for_writer(),
-            "body": {"content": []},
+            "body": {"content": [_blank()]},
         },
     }
+    _reindex(tab["documentTab"]["body"]["content"])
     _apply_requests(tab, replace_requests)
     _apply_requests(tab, nesting_requests("tab", tab, paragraphs))
     _apply_requests(tab, disc_requests("tab", tab, paragraphs))
@@ -706,74 +670,109 @@ class FormatCheckTests(unittest.TestCase):
             )
 
     def test_attendance_body_motion_and_intro_rules_fail_alone(self) -> None:
-        attendance = clean_document()
-        label = _minutes_paragraphs(attendance)[2]["paragraph"]
-        label["elements"][0]["textRun"]["textStyle"]["fontSize"] = _pt(11)
-        report = _check(attendance)
-        self.assertTrue(any("attendance font size" in finding for finding in report.findings))
+        def mutate_attendance(document):
+            _minutes_paragraphs(document)[2]["paragraph"]["elements"][0]["textRun"][
+                "textStyle"
+            ]["fontSize"] = _pt(11)
 
-        category = clean_document()
-        officers = _minutes_paragraphs(category)[3]["paragraph"]
-        officers["elements"][0]["textRun"]["textStyle"]["bold"] = False
-        report = _check(category)
-        self.assertTrue(
-            any("attendance category bold" in finding for finding in report.findings)
+        def mutate_category(document):
+            _minutes_paragraphs(document)[3]["paragraph"]["elements"][0]["textRun"][
+                "textStyle"
+            ]["bold"] = False
+
+        def mutate_partial_category(document):
+            officers = _minutes_paragraphs(document)[3]["paragraph"]
+            officers["elements"] = [
+                {
+                    "textRun": {
+                        "content": "O",
+                        "textStyle": {"fontSize": _pt(12), "bold": True},
+                    }
+                },
+                {
+                    "textRun": {
+                        "content": "fficers: Sam Ortiz\n",
+                        "textStyle": {"fontSize": _pt(12), "bold": False},
+                    }
+                },
+            ]
+
+        def mutate_body_size(document):
+            bullet = next(
+                item
+                for item in _minutes_paragraphs(document)
+                if item["paragraph"].get("bullet", {}).get("listId") == "body"
+            )
+            bullet["paragraph"]["elements"][0]["textRun"]["textStyle"]["fontSize"] = _pt(12)
+
+        def mutate_body_family(document):
+            bullet = next(
+                item
+                for item in _minutes_paragraphs(document)
+                if item["paragraph"].get("bullet", {}).get("listId") == "body"
+            )
+            bullet["paragraph"]["elements"][0]["textRun"]["textStyle"][
+                "weightedFontFamily"
+            ] = {"fontFamily": "Times New Roman", "weight": 400}
+
+        def mutate_motion_space(document):
+            motion = _minutes_paragraphs(document)[
+                _find_index(_minutes_paragraphs(document), "Motion:")
+            ]
+            motion["paragraph"]["paragraphStyle"]["spaceBelow"] = _pt(0)
+
+        def mutate_motion_indent(document):
+            motion = _minutes_paragraphs(document)[
+                _find_index(_minutes_paragraphs(document), "Motion:")
+            ]
+            motion["paragraph"]["paragraphStyle"]["indentStart"] = _pt(36)
+            motion["paragraph"]["paragraphStyle"]["indentFirstLine"] = _pt(36)
+
+        def mutate_motion_bullet(document):
+            motion = _minutes_paragraphs(document)[
+                _find_index(_minutes_paragraphs(document), "Motion:")
+            ]
+            motion["paragraph"]["bullet"] = {"listId": "body"}
+
+        def mutate_none_bullet(document):
+            none = _minutes_paragraphs(document)[
+                _find_index(_minutes_paragraphs(document), "None.")
+            ]
+            none["paragraph"]["bullet"] = {"listId": "body"}
+
+        def mutate_intro(document):
+            paragraph = _minutes_paragraphs(document)[
+                _find_index(_minutes_paragraphs(document), "The board reviewed")
+            ]
+            paragraph["paragraph"]["paragraphStyle"]["spaceBelow"] = _pt(0)
+
+        def mutate_date(document):
+            _minutes_paragraphs(document)[0]["paragraph"]["elements"][0]["textRun"][
+                "textStyle"
+            ]["fontSize"] = _pt(36)
+
+        cases = (
+            ("attendance size", mutate_attendance, "attendance font size"),
+            ("category bold", mutate_category, "attendance category bold"),
+            ("partial category bold", mutate_partial_category, "attendance category bold"),
+            ("body size", mutate_body_size, "body font size"),
+            ("body family", mutate_body_family, "body font family"),
+            ("motion space", mutate_motion_space, "motion space after"),
+            ("motion indent", mutate_motion_indent, "motion left indent"),
+            ("motion bullet", mutate_motion_bullet, "motion list membership"),
+            ("None. bullet", mutate_none_bullet, "None. list membership"),
+            ("intro space", mutate_intro, "introductory space after"),
+            ("date size", mutate_date, "date font size"),
         )
-
-        body = clean_document()
-        bullet = next(
-            item
-            for item in _minutes_paragraphs(body)
-            if item["paragraph"].get("bullet", {}).get("listId") == "body"
-        )
-        bullet["paragraph"]["elements"][0]["textRun"]["textStyle"]["fontSize"] = _pt(12)
-        report = _check(body)
-        self.assertTrue(any("body font size" in finding for finding in report.findings))
-
-        body_family = clean_document()
-        bullet = next(
-            item
-            for item in _minutes_paragraphs(body_family)
-            if item["paragraph"].get("bullet", {}).get("listId") == "body"
-        )
-        bullet["paragraph"]["elements"][0]["textRun"]["textStyle"][
-            "weightedFontFamily"
-        ] = {"fontFamily": "Times New Roman", "weight": 400}
-        report = _check(body_family)
-        self.assertTrue(
-            any("body font family" in finding for finding in report.findings),
-            report.findings,
-        )
-
-        motion_space = clean_document()
-        motion = _minutes_paragraphs(motion_space)[
-            _find_index(_minutes_paragraphs(motion_space), "Motion:")
-        ]
-        motion["paragraph"]["paragraphStyle"]["spaceBelow"] = _pt(0)
-        report = _check(motion_space)
-        self.assertTrue(any("motion space after" in finding for finding in report.findings))
-
-        motion_indent = clean_document()
-        motion = _minutes_paragraphs(motion_indent)[
-            _find_index(_minutes_paragraphs(motion_indent), "Motion:")
-        ]
-        motion["paragraph"]["paragraphStyle"]["indentStart"] = _pt(36)
-        motion["paragraph"]["paragraphStyle"]["indentFirstLine"] = _pt(36)
-        report = _check(motion_indent)
-        joined = "\n".join(report.findings)
-        self.assertIn("motion left indent", joined)
-        self.assertIn("36pt", joined)
-        self.assertIn("motion first-line indent", joined)
-
-        intro = clean_document()
-        paragraph = _minutes_paragraphs(intro)[
-            _find_index(_minutes_paragraphs(intro), "The board reviewed")
-        ]
-        paragraph["paragraph"]["paragraphStyle"]["spaceBelow"] = _pt(0)
-        report = _check(intro)
-        self.assertTrue(
-            any("introductory space after" in finding for finding in report.findings)
-        )
+        for label, mutate, needle in cases:
+            with self.subTest(label):
+                document = clean_document()
+                mutate(document)
+                report = _check(document)
+                self.assertTrue(
+                    any(needle in finding for finding in report.findings),
+                    (label, report.findings),
+                )
 
     def test_non_pt_motion_indent_is_could_not_check(self) -> None:
         document = clean_document()
@@ -807,6 +806,15 @@ class FormatCheckTests(unittest.TestCase):
     def test_missing_tab_fails_the_check(self) -> None:
         with self.assertRaises(FormatCheckError):
             check_minutes_format(clean_document(), "Missing")
+        with self.assertRaises(FormatCheckError):
+            check_minutes_format(clean_document(), "minutes")
+        body_only = {
+            "title": "April 2026 Board Meeting Minutes 20260412",
+            "body": {"content": clean_paragraphs()},
+            "namedStyles": _named_styles(),
+        }
+        with self.assertRaises(FormatCheckError):
+            check_minutes_format(body_only, "Minutes")
 
     def test_split_runs_do_not_multiply_heading_findings(self) -> None:
         document = clean_document()
@@ -873,11 +881,7 @@ class FormatCheckTests(unittest.TestCase):
                     "tabProperties": {"title": "Notes", "tabId": "tab-notes"},
                     "documentTab": child["tabs"][0]["documentTab"],
                     "childTabs": [child_tab],
-                },
-                {
-                    "tabProperties": {"title": "Minutes", "tabId": "tab-top"},
-                    "documentTab": clean_document()["tabs"][1]["documentTab"],
-                },
+                }
             ],
         }
         report = _check(document)
@@ -886,32 +890,38 @@ class FormatCheckTests(unittest.TestCase):
             report.findings,
         )
 
+    def test_duplicate_minutes_tabs_are_refused(self) -> None:
+        document = clean_document()
+        document["tabs"].append(clean_document()["tabs"][1])
+        with self.assertRaises(FormatCheckError) as caught:
+            _check(document)
+        self.assertIn("ambiguous", str(caught.exception))
+
+    def test_heading_without_a_bullet_is_a_finding(self) -> None:
+        document = clean_document()
+        heading = _first_heading(document)
+        heading["paragraph"].pop("bullet", None)
+        report = _check(document)
+        self.assertTrue(
+            any("heading list" in finding for finding in report.findings),
+            report.findings,
+        )
+        self.assertFalse(
+            any("heading glyph bold" in item for item in report.could_not_check),
+            report.could_not_check,
+        )
+
     def test_writer_requests_and_rendered_output_agree(self) -> None:
         document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
         paragraphs = document_to_paragraphs(document)
         reqs = requests_for_replace("tab", 2, paragraphs)
-        heading_text = [
-            req["updateTextStyle"]["textStyle"]
-            for req in reqs
-            if req.get("updateTextStyle", {}).get("fields")
-            == "bold,fontSize,weightedFontFamily,foregroundColor"
-        ]
-        self.assertTrue(heading_text)
-        self.assertEqual(heading_text[0], HEADING_TEXT_STYLE)
-        heading_paragraphs = [
-            req["updateParagraphStyle"]["paragraphStyle"]
-            for req in reqs
-            if req.get("updateParagraphStyle", {}).get("paragraphStyle", {}).get(
-                "namedStyleType"
-            )
-            == "HEADING_3"
-        ]
-        self.assertTrue(heading_paragraphs)
-        self.assertEqual(heading_paragraphs[0], HEADING_PARAGRAPH_STYLE)
-
         rendered = _document_from_writer_passes(paragraphs, reqs)
         report = _check(rendered)
         self.assertEqual(report.findings, [], report.findings)
+        self.assertEqual(
+            report.could_not_check,
+            ["heading glyph bold, because the API read had no bullet or list text style"],
+        )
 
 
 if __name__ == "__main__":

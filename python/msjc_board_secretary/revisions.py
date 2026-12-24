@@ -76,6 +76,15 @@ def _is_drive_http_error(exc: BaseException) -> bool:
     )
 
 
+def _is_export_http_error(exc: BaseException) -> bool:
+    """Drive list calls raise HttpError. Export downloads raise requests HTTPError."""
+    if _is_drive_http_error(exc):
+        return True
+    return type(exc).__name__ == "HTTPError" and type(exc).__module__.startswith(
+        "requests"
+    )
+
+
 def _execute(request: Any) -> dict:
     """Run a Drive request with the client's own retries.
 
@@ -207,8 +216,8 @@ def export_revisions(
             )
         try:
             response = fetch_export(session, revision["exportLinks"][chosen])
-        except Exception as exc:  # noqa: BLE001 — one Drive HttpError must not abort the rest
-            if not _is_drive_http_error(exc):
+        except Exception as exc:  # noqa: BLE001 — one export HTTP error must not abort the rest
+            if not _is_export_http_error(exc):
                 raise
             failed.append(revision_id)
             print(f"{revision_id}: {exc}", file=sys.stderr)

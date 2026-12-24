@@ -9,12 +9,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
-from .builder import find_tab_by_title, paragraph_text
+from .builder import paragraph_text, tabs_matching_title
 from .format_spec import (
     ATTENDANCE_FONT_SIZE_PT,
     ATTENDANCE_LABEL,
     BODY_FONT_SIZE_PT,
     COLOR_TOLERANCE,
+    DATE_FONT_SIZE_PT,
     FONT_FAMILY,
     FONT_SIZE_TOLERANCE_PT,
     HEADING_BOLD,
@@ -33,14 +34,16 @@ from .format_spec import (
 )
 
 CHECKED_RULES = (
-    "heading named style, size, weight, color, font family, spacing, and right indent",
+    "heading named style, size, weight, color, font family, spacing, right indent, and list membership",
     "one empty paragraph before each heading",
     "no empty paragraph after a heading or presenter line",
     "no empty paragraph before a motion that follows discussion",
     "no unexpected blank in the body, including a trailing blank",
+    "date size and font family",
     "attendance size, font family, and bold category labels",
     "body and bullet size and font family",
-    "motion left margin and space after",
+    "motion left margin, space after, and no list membership",
+    "None. is not a list item",
     "introductory paragraph directly under a heading with space after",
     "heading glyph bold, when the API returns that style",
 )
@@ -75,15 +78,16 @@ class FormatCheckError(ValueError):
 
 def _tab_document(document: dict[str, Any], output_tab: str) -> dict[str, Any]:
     tabs = document.get("tabs")
-    if tabs:
-        tab = find_tab_by_title(tabs, output_tab)
-        if tab is None:
-            raise FormatCheckError(f"output tab {output_tab!r} was not in the document read")
-        return tab.get("documentTab") or {}
-    body = document.get("body")
-    if body:
-        return document
-    raise FormatCheckError("document read had no tabs and no body")
+    if not tabs:
+        raise FormatCheckError("document read had no identifiable output tab")
+    matches = tabs_matching_title(tabs, output_tab, exact=True)
+    if not matches:
+        raise FormatCheckError(f"output tab {output_tab!r} was not in the document read")
+    if len(matches) > 1:
+        raise FormatCheckError(
+            f"output tab {output_tab!r} is ambiguous; {len(matches)} tabs share that title"
+        )
+    return matches[0].get("documentTab") or {}
 
 
 def _named_styles(document_tab: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -394,7 +398,11 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
             _check_blank_before_heading(report, parsed, index)
             continue
 
-        if item["empty"] or body_started_at is None or index < body_started_at:
+        if item["empty"] or body_started_at is None:
+            continue
+        if index < body_started_at:
+            if index == 0:
+                _check_date(report, index, item, named_text)
             continue
 
         if index in attendance_indexes:
@@ -404,6 +412,11 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
         if _is_motion(text):
             _check_motion(report, index, item, named_paragraph)
             continue
+        if text.strip() == "None." and item["bullet"] is not None:
+            _append_once(
+                report.findings,
+                _finding(index, "body", "None. list membership", "none", "list item"),
+            )
 
         if _is_presenter(text):
             _check_body_size(report, index, item, named_text, "presenter")
@@ -445,6 +458,40 @@ def _attendance_indexes(parsed: list[dict[str, Any]]) -> set[int]:
     return indexes
 
 
+def _check_paragraph_dimensions(
+    report: FormatReport,
+    index: int,
+    kind: str,
+    style: dict[str, Any],
+    named_paragraph: dict[str, Any],
+    rules: tuple[tuple[str, float, str], ...],
+    *,
+    missing_indent_as_zero: bool = False,
+) -> None:
+    for field_name, expected, rule in rules:
+        actual, source = _resolved_paragraph_value(style, named_paragraph, field_name)
+        if (
+            actual is None
+            and missing_indent_as_zero
+            and source == "missing"
+            and field_name != "spaceBelow"
+        ):
+            # Docs often omits a zero indent. Treat a missing indent as 0 only
+            # when the named style also omits it.
+            actual = 0.0
+            source = "default zero"
+        if actual is None:
+            _append_once(
+                report.could_not_check, f"{_label(index, kind)}: {rule} ({source})"
+            )
+            continue
+        if not _near(actual, expected):
+            _append_once(
+                report.findings,
+                _finding(index, kind, rule, f"{expected:g}pt", f"{actual:g}pt"),
+            )
+
+
 def _check_heading(
     report: FormatReport,
     index: int,
@@ -456,23 +503,23 @@ def _check_heading(
 ) -> bool:
     kind = "heading"
     style = item["style"]
-    for field_name, expected, rule in (
-        ("spaceAbove", HEADING_SPACE_ABOVE_PT, "heading space above"),
-        ("spaceBelow", HEADING_SPACE_BELOW_PT, "heading space below"),
-        ("indentEnd", HEADING_INDENT_END_PT, "heading right indent"),
-    ):
-        actual, source = _resolved_paragraph_value(style, named_paragraph, field_name)
-        if actual is None:
-            _append_once(
-                report.could_not_check,
-                f"{_label(index, kind)}: {rule} ({source})",
-            )
-            continue
-        if not _near(actual, expected):
-            _append_once(
-                report.findings,
-                _finding(index, kind, rule, f"{expected:g}pt", f"{actual:g}pt"),
-            )
+    _check_paragraph_dimensions(
+        report,
+        index,
+        kind,
+        style,
+        named_paragraph,
+        (
+            ("spaceAbove", HEADING_SPACE_ABOVE_PT, "heading space above"),
+            ("spaceBelow", HEADING_SPACE_BELOW_PT, "heading space below"),
+            ("indentEnd", HEADING_INDENT_END_PT, "heading right indent"),
+        ),
+    )
+    if item.get("bullet") is None:
+        _append_once(
+            report.findings,
+            _finding(index, kind, "heading list", "a numbered heading", "none"),
+        )
 
     runs = item["runs"]
     if not runs:
@@ -532,7 +579,7 @@ def _check_heading(
 
     glyph_bold = _glyph_bold(item, lists)
     if glyph_bold is None:
-        if not reported_missing_glyph:
+        if item.get("bullet") is not None and not reported_missing_glyph:
             report.could_not_check.append(
                 "heading glyph bold, because the API read had no bullet or list text style"
             )
@@ -708,8 +755,8 @@ def _check_attendance(
         report, index, kind, runs, named_text, "attendance font family"
     )
     if item["bullet"] is not None and ":" in text and runs:
-        bold = _resolved_bold(runs[0].get("textStyle") or {}, named_text)
-        if not bold:
+        prefix_end = text.index(":") + 1
+        if not _prefix_is_bold(runs, named_text, prefix_end):
             _append_once(
                 report.findings,
                 _finding(index, kind, "attendance category bold", "True", "False"),
@@ -737,35 +784,67 @@ def _check_body_size(
     )
 
 
+def _prefix_is_bold(
+    runs: list[dict[str, Any]], named_text: dict[str, Any], prefix_end: int
+) -> bool:
+    cursor = 0
+    for run in runs:
+        content = (run.get("content") or "").rstrip("\n")
+        next_cursor = cursor + len(content)
+        covered = min(next_cursor, prefix_end) - cursor
+        if covered > 0 and not _resolved_bold(run.get("textStyle") or {}, named_text):
+            return False
+        cursor = next_cursor
+        if cursor >= prefix_end:
+            return True
+    return False
+
+
+def _check_date(
+    report: FormatReport,
+    index: int,
+    item: dict[str, Any],
+    named_text: dict[str, Any],
+) -> None:
+    _check_run_font_size(
+        report,
+        index,
+        "date",
+        item["runs"],
+        named_text,
+        DATE_FONT_SIZE_PT,
+        "date font size",
+    )
+    _check_run_font_family(
+        report, index, "date", item["runs"], named_text, "date font family"
+    )
+
+
 def _check_motion(
     report: FormatReport,
     index: int,
     item: dict[str, Any],
     named_paragraph: dict[str, Any],
 ) -> None:
-    style = item["style"]
     kind = "motion"
-    for field_name, expected, rule in (
-        ("spaceBelow", MOTION_SPACE_BELOW_PT, "motion space after"),
-        ("indentStart", MOTION_INDENT_START_PT, "motion left indent"),
-        ("indentFirstLine", MOTION_INDENT_FIRST_LINE_PT, "motion first-line indent"),
-    ):
-        actual, source = _resolved_paragraph_value(style, named_paragraph, field_name)
-        if actual is None and source == "missing" and field_name != "spaceBelow":
-            # Docs often omits a zero indent. Treat a missing indent as 0 only
-            # when the named style also omits it.
-            actual = 0.0
-            source = "default zero"
-        if actual is None:
-            _append_once(
-                report.could_not_check, f"{_label(index, kind)}: {rule} ({source})"
-            )
-            continue
-        if not _near(actual, expected):
-            _append_once(
-                report.findings,
-                _finding(index, kind, rule, f"{expected:g}pt", f"{actual:g}pt"),
-            )
+    if item.get("bullet") is not None:
+        _append_once(
+            report.findings,
+            _finding(index, kind, "motion list membership", "none", "list item"),
+        )
+    _check_paragraph_dimensions(
+        report,
+        index,
+        kind,
+        item["style"],
+        named_paragraph,
+        (
+            ("spaceBelow", MOTION_SPACE_BELOW_PT, "motion space after"),
+            ("indentStart", MOTION_INDENT_START_PT, "motion left indent"),
+            ("indentFirstLine", MOTION_INDENT_FIRST_LINE_PT, "motion first-line indent"),
+        ),
+        missing_indent_as_zero=True,
+    )
 
 
 def _is_intro_paragraph(parsed: list[dict[str, Any]], index: int) -> bool:
@@ -786,24 +865,11 @@ def _check_intro(
     item: dict[str, Any],
     named_paragraph: dict[str, Any],
 ) -> None:
-    actual, source = _resolved_paragraph_value(
-        item["style"], named_paragraph, "spaceBelow"
+    _check_paragraph_dimensions(
+        report,
+        index,
+        "body",
+        item["style"],
+        named_paragraph,
+        (("spaceBelow", INTRO_SPACE_BELOW_PT, "introductory space after"),),
     )
-    kind = "body"
-    if actual is None:
-        _append_once(
-            report.could_not_check,
-            f"{_label(index, kind)}: introductory space after ({source})",
-        )
-        return
-    if not _near(actual, INTRO_SPACE_BELOW_PT):
-        _append_once(
-            report.findings,
-            _finding(
-                index,
-                kind,
-                "introductory space after",
-                f"{INTRO_SPACE_BELOW_PT:g}pt",
-                f"{actual:g}pt",
-            ),
-        )

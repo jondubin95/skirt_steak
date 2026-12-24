@@ -118,9 +118,14 @@ def _require_dict(value: Any, label: str) -> dict[str, Any]:
     return value
 
 
+_PARAGRAPH_BREAK = ("\n", "\r", "\u2028", "\u2029")
+
+
 def _require_str(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise SchemaError(f"{label} must be a non-empty string")
+    if any(mark in value for mark in _PARAGRAPH_BREAK):
+        raise SchemaError(f"{label} must not contain a paragraph break")
     return value
 
 

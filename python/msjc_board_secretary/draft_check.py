@@ -10,6 +10,8 @@ import re
 
 from .schema import (
     MinutesDocument,
+    _ABSENCE_CATEGORIES,
+    _absence_category,
     _item_strings,
     _speaking_credit,
     discussion_texts,
@@ -118,31 +120,32 @@ def _normalize_name(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
-def _document_item_strings(document: MinutesDocument) -> list[tuple[str, str]]:
-    found: list[tuple[str, str]] = []
-    for index, item in enumerate(document.items):
-        where = f"items[{index}]"
-        for label, value in _item_strings(item):
-            found.append((f"{where} {label}", value))
-    return found
+def _aliases_for_names(names: list[str]) -> frozenset[str]:
+    aliases: set[str] = set()
+    for name in names:
+        aliases.update(_aliases_for_attendance_name(name))
+    return frozenset(aliases)
 
 
-def _attendance_aliases(document: MinutesDocument) -> frozenset[str] | None:
-    names: list[str] = []
+def _attendance_aliases(
+    document: MinutesDocument,
+) -> tuple[frozenset[str], frozenset[str]] | None:
+    present: list[str] = []
+    absent: list[str] = []
     saw_attendance = False
     for item in document.items:
         if item.kind != "attendance":
             continue
         saw_attendance = True
-        names.extend(item.names)
+        present.extend(item.names)
         for group in item.groups:
-            names.extend(group.names)
+            if _absence_category(group.category) in _ABSENCE_CATEGORIES:
+                absent.extend(group.names)
+            else:
+                present.extend(group.names)
     if not saw_attendance:
         return None
-    aliases: set[str] = set()
-    for name in names:
-        aliases.update(_aliases_for_attendance_name(name))
-    return frozenset(aliases)
+    return _aliases_for_names(present), _aliases_for_names(absent)
 
 
 def _aliases_for_attendance_name(name: str) -> set[str]:
@@ -205,11 +208,16 @@ def _speaker_name(raw: str) -> str | None:
 
 def _skeleton_warnings(document: MinutesDocument) -> list[str]:
     warnings: list[str] = []
-    for location, value in _document_item_strings(document):
-        for pattern in _SKELETON_PATTERNS:
-            if pattern.search(value):
-                warnings.append(f"leftover skeleton text in {location}: {value!r}")
-                break
+    for index, item in enumerate(document.items):
+        where = f"items[{index}]"
+        for label, value in _item_strings(item):
+            for pattern in _SKELETON_PATTERNS:
+                match = pattern.search(value)
+                if match:
+                    warnings.append(
+                        f"{where} {label}: leftover skeleton marker {match.group(0)!r}"
+                    )
+                    break
     return warnings
 
 
@@ -226,17 +234,18 @@ def _motion_outcome_warnings(document: MinutesDocument) -> list[str]:
     return warnings
 
 
-def _unlisted_speaker_warnings(document: MinutesDocument) -> list[str]:
+def _speaker_warnings(
+    document: MinutesDocument, texts: tuple[tuple[str, str], ...]
+) -> list[str]:
     attendance = _attendance_aliases(document)
     if attendance is None:
         return []
+    present, absent = attendance
     warnings: list[str] = []
     seen: set[str] = set()
-    for location, text in discussion_texts(document):
+    for location, text in texts:
         for match in _MULTI_WORD_NAME.finditer(text):
             raw = match.group(0)
-            if _candidate_is_listed(raw, attendance):
-                continue
             name = _speaker_name(raw)
             if name is None:
                 continue
@@ -247,7 +256,15 @@ def _unlisted_speaker_warnings(document: MinutesDocument) -> list[str]:
                 _speaking_credit(name, text) or _speaking_credit(raw, text)
             ):
                 continue
+            if _candidate_is_listed(raw, present) or _candidate_is_listed(name, present):
+                continue
             seen.add(key)
+            if _candidate_is_listed(raw, absent) or _candidate_is_listed(name, absent):
+                warnings.append(
+                    f"{location} credits {name} with speaking, moving, or seconding, "
+                    "and that name is marked not in attendance"
+                )
+                continue
             warnings.append(
                 f"{location} credits {name} with speaking, moving, or seconding, "
                 "and that name is not in the attendance list"
@@ -255,9 +272,9 @@ def _unlisted_speaker_warnings(document: MinutesDocument) -> list[str]:
     return warnings
 
 
-def _loaded_word_warnings(document: MinutesDocument) -> list[str]:
+def _loaded_word_warnings(texts: tuple[tuple[str, str], ...]) -> list[str]:
     warnings: list[str] = []
-    for location, text in discussion_texts(document):
+    for location, text in texts:
         for match in _LOADED_WORD.finditer(text):
             warnings.append(
                 f"{location} contains loaded or slangy word {match.group(0)!r}"
@@ -267,9 +284,10 @@ def _loaded_word_warnings(document: MinutesDocument) -> list[str]:
 
 def draft_check_warnings(document: MinutesDocument) -> tuple[str, ...]:
     """Return draft-check warnings. An empty tuple means nothing was flagged."""
+    texts = discussion_texts(document)
     warnings: list[str] = []
     warnings.extend(_skeleton_warnings(document))
     warnings.extend(_motion_outcome_warnings(document))
-    warnings.extend(_unlisted_speaker_warnings(document))
-    warnings.extend(_loaded_word_warnings(document))
+    warnings.extend(_speaker_warnings(document, texts))
+    warnings.extend(_loaded_word_warnings(texts))
     return tuple(warnings)

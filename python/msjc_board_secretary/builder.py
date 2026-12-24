@@ -205,7 +205,12 @@ def requests_for_replace(
                 }
             }
         )
-    reqs.append({"insertText": {"location": {"tabId": tab_id, "index": origin}, "text": text}})
+    # Docs keeps a terminal newline. Insert without the composed final newline
+    # so that retained newline finishes the last planned paragraph.
+    insert_text = text[:-1] if text.endswith("\n") else text
+    reqs.append(
+        {"insertText": {"location": {"tabId": tab_id, "index": origin}, "text": insert_text}}
+    )
     for item in meta:
         start = origin + item["start"]
         end = origin + item["end"]
@@ -361,16 +366,26 @@ def flatten_tabs(tabs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     return out
 
 
+def tabs_matching_title(
+    tabs: list[dict[str, Any]] | None, title: str, *, exact: bool = False
+) -> list[dict[str, Any]]:
+    """Tabs whose title matches. Exact keeps case; otherwise ignore case and space."""
+    wanted = title if exact else title.strip().lower()
+    found: list[dict[str, Any]] = []
+    for tab in flatten_tabs(tabs):
+        actual = str((tab.get("tabProperties") or {}).get("title") or "")
+        candidate = actual if exact else actual.strip().lower()
+        if candidate == wanted:
+            found.append(tab)
+    return found
+
+
 def find_tab_by_title(
     tabs: list[dict[str, Any]] | None, title: str
 ) -> dict[str, Any] | None:
     """First tab whose title matches, ignoring case and surrounding space."""
-    wanted = title.strip().lower()
-    for tab in flatten_tabs(tabs):
-        props = tab.get("tabProperties") or {}
-        if (props.get("title") or "").strip().lower() == wanted:
-            return tab
-    return None
+    matches = tabs_matching_title(tabs, title)
+    return matches[0] if matches else None
 
 
 def paragraph_text(para_el: dict[str, Any]) -> str:

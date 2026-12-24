@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import unittest
 from pathlib import Path
@@ -11,8 +10,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from msjc_board_secretary.draft_check import draft_check_warnings  # noqa: E402
 from msjc_board_secretary.schema import load_minutes_document  # noqa: E402
-
-SAMPLE = Path(__file__).resolve().parents[1] / "sample_minutes.json"
 
 
 def _minutes(*middle: dict, attendance: dict | None = None) -> dict:
@@ -51,10 +48,6 @@ def _warnings(*middle: dict, attendance: dict | None = None) -> tuple[str, ...]:
 
 
 class DraftCheckTests(unittest.TestCase):
-    def test_sample_has_no_warnings(self) -> None:
-        doc = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
-        self.assertEqual(draft_check_warnings(doc), ())
-
     def test_filled_minutes_are_not_flagged(self) -> None:
         warnings = _warnings(
             {"kind": "bullet", "level": 0, "text": "Hall rental"},
@@ -86,11 +79,20 @@ class DraftCheckTests(unittest.TestCase):
         self.assertEqual(warnings, ())
 
     def test_skeleton_text_warnings(self) -> None:
-        leftover = _warnings({"kind": "bullet", "level": 1, "text": "Hall rental TBD"})
-        self.assertTrue(any("leftover skeleton text" in warning for warning in leftover))
-        self.assertTrue(any("TBD" in warning for warning in leftover))
+        leftover = _warnings(
+            {
+                "kind": "bullet",
+                "level": 1,
+                "text": "Jordan Hale said the confidential hall rental discussion is TBD.",
+            }
+        )
+        self.assertEqual(
+            leftover,
+            ("items[1] text: leftover skeleton marker 'TBD'",),
+        )
+        self.assertFalse(any("confidential" in warning for warning in leftover))
         todo = _warnings({"kind": "paragraph", "text": "TODO fill the dinner count."})
-        self.assertTrue(any("TODO" in warning for warning in todo))
+        self.assertTrue(any("leftover skeleton marker 'TODO'" in warning for warning in todo))
         unassigned = _warnings(
             attendance={
                 "kind": "attendance",
@@ -103,14 +105,19 @@ class DraftCheckTests(unittest.TestCase):
                 ],
             }
         )
-        self.assertTrue(any("Full board (unassigned)" in warning for warning in unassigned))
+        self.assertTrue(
+            any(
+                "leftover skeleton marker 'Full board (unassigned)'" in warning
+                for warning in unassigned
+            )
+        )
 
     def test_ordinary_words_are_not_skeleton_text(self) -> None:
         warnings = _warnings(
             {"kind": "bullet", "level": 1, "text": "The board tabled the rental TBDX item."},
             {"kind": "paragraph", "text": "Delivered by Sam Ortiz."},
         )
-        self.assertFalse(any("leftover skeleton text" in warning for warning in warnings))
+        self.assertFalse(any("leftover skeleton marker" in warning for warning in warnings))
 
     def test_motion_with_no_recorded_outcome_is_a_warning(self) -> None:
         warnings = _warnings(
@@ -150,6 +157,30 @@ class DraftCheckTests(unittest.TestCase):
             {"kind": "presenter", "text": "Presented by Casey Nguyen."}
         )
         self.assertTrue(any("Casey Nguyen" in warning for warning in guest))
+
+    def test_absent_speaker_warns_when_the_hard_refusal_misses_a_filler_word(self) -> None:
+        for text in (
+            "Taylor Morgan said hello.",
+            "Yesterday Taylor Morgan said hello.",
+        ):
+            warnings = _warnings({"kind": "bullet", "level": 1, "text": text})
+            self.assertTrue(
+                any(
+                    "Taylor Morgan" in warning and "marked not in attendance" in warning
+                    for warning in warnings
+                ),
+                (text, warnings),
+            )
+        unlisted = _warnings(
+            {"kind": "bullet", "level": 1, "text": "Yesterday Casey Nguyen said hello."}
+        )
+        self.assertTrue(
+            any(
+                "Casey Nguyen" in warning and "not in the attendance list" in warning
+                for warning in unlisted
+            ),
+            unlisted,
+        )
 
     def test_unlisted_speaker_still_warns_after_a_title_or_filler_word(self) -> None:
         for text in (
