@@ -13,7 +13,8 @@ from .format_spec import (
     ATTENDANCE_LABEL,
     BODY_TEXT_FIELDS,
     BODY_TEXT_STYLE,
-    DATE_FONT_SIZE_PT,
+    DATE_TEXT_FIELDS,
+    DATE_TEXT_STYLE,
     HEADING_NAMED_STYLE,
     HEADING_PARAGRAPH_FIELDS,
     HEADING_PARAGRAPH_STYLE,
@@ -303,8 +304,8 @@ def requests_for_replace(
                 {
                     "updateTextStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end - 1},
-                        "textStyle": {"fontSize": {"magnitude": DATE_FONT_SIZE_PT, "unit": "PT"}},
-                        "fields": "fontSize",
+                        "textStyle": DATE_TEXT_STYLE,
+                        "fields": DATE_TEXT_FIELDS,
                     }
                 }
             )

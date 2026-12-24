@@ -58,6 +58,12 @@ BODY_TEXT_STYLE: dict[str, Any] = {
 }
 BODY_TEXT_FIELDS = "fontSize,weightedFontFamily"
 
+DATE_TEXT_STYLE: dict[str, Any] = {
+    "fontSize": {"magnitude": DATE_FONT_SIZE_PT, "unit": "PT"},
+    "weightedFontFamily": {"fontFamily": FONT_FAMILY, "weight": 400},
+}
+DATE_TEXT_FIELDS = "fontSize,weightedFontFamily"
+
 MOTION_PARAGRAPH_STYLE: dict[str, Any] = {
     "namedStyleType": "NORMAL_TEXT",
     "spaceBelow": {"magnitude": MOTION_SPACE_BELOW_PT, "unit": "PT"},

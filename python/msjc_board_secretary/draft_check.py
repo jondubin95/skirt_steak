@@ -52,29 +52,20 @@ _SKELETON_PATTERNS = (
 # with the name. A single first name is too easy to confuse with ordinary
 # words, so this check prefers to miss that case.
 _NAME_TOKEN = r"(?:[A-Z]\.|Jr\.|Sr\.|Jr|Sr|[A-Z][A-Za-z'-]*)"
-_NAME_SUFFIX = r"(?:,\s*(?:Jr|Sr)\.?|\s+(?:Jr|Sr)\.?)"
+_NAME_SUFFIX = r",\s*(?:Jr|Sr)\.?"
 _MULTI_WORD_NAME = re.compile(
     _NAME_TOKEN + r"(?:\s+" + _NAME_TOKEN + r")+" + r"(?:" + _NAME_SUFFIX + r")?"
 )
 _DOTTED_TITLE = re.compile(r"^[A-Za-z]{2,}\.$")
-_LEADING_FILLER_OR_TITLE = frozenset(
+_TITLE_TOKENS = frozenset(
     {
-        "a",
-        "afterwards",
-        "afterward",
-        "also",
-        "an",
         "cantor",
         "chair",
         "chairman",
         "chairwoman",
         "dr",
         "father",
-        "finally",
-        "however",
         "imam",
-        "later",
-        "meanwhile",
         "miss",
         "mr",
         "mrs",
@@ -86,13 +77,26 @@ _LEADING_FILLER_OR_TITLE = frozenset(
         "reverend",
         "secretary",
         "sister",
+        "treasurer",
+    }
+)
+_LEADING_FILLER_OR_TITLE = _TITLE_TOKENS | frozenset(
+    {
+        "a",
+        "afterwards",
+        "afterward",
+        "also",
+        "an",
+        "finally",
+        "however",
+        "later",
+        "meanwhile",
         "then",
         "the",
         "therefore",
         "today",
         "tomorrow",
         "tonight",
-        "treasurer",
         "yesterday",
     }
 )
@@ -142,9 +146,11 @@ def _attendance_aliases(document: MinutesDocument) -> frozenset[str] | None:
 
 
 def _aliases_for_attendance_name(name: str) -> set[str]:
-    aliases = {_normalize_name(name)}
-    tokens = name.split()
-    while tokens and _DOTTED_TITLE.match(tokens[0]):
+    tokens = _name_tokens(name)
+    aliases = {_normalize_name(" ".join(tokens))}
+    while tokens and (
+        _DOTTED_TITLE.match(tokens[0]) or _token_key(tokens[0]) in _TITLE_TOKENS
+    ):
         tokens = tokens[1:]
         if len(tokens) >= 2:
             aliases.add(_normalize_name(" ".join(tokens)))
@@ -192,7 +198,7 @@ def _speaker_name(raw: str) -> str | None:
     if len(tokens) < 2:
         return None
     name = " ".join(tokens)
-    if _is_organization_name(name) or _is_organization_name(raw):
+    if _is_organization_name(raw):
         return None
     return name
 
@@ -233,8 +239,6 @@ def _unlisted_speaker_warnings(document: MinutesDocument) -> list[str]:
                 continue
             name = _speaker_name(raw)
             if name is None:
-                continue
-            if _candidate_is_listed(name, attendance):
                 continue
             key = _normalize_name(name)
             if key in seen:

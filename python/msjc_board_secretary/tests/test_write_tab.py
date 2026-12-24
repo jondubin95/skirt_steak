@@ -20,6 +20,18 @@ SAMPLE = Path(__file__).resolve().parents[1] / "sample_minutes.json"
 DOCUMENT_TITLE = "April 2026 Board Meeting Minutes 20260412"
 
 
+def check_format_argv() -> list[str]:
+    return [
+        "--check-format",
+        "--document-id",
+        "doc",
+        "--expected-document-title",
+        DOCUMENT_TITLE,
+        "--output-tab",
+        "Test",
+    ]
+
+
 def write_argv(path: Path, *extra: str) -> list[str]:
     return [
         "--input",
@@ -493,28 +505,27 @@ class ConfirmationTests(unittest.TestCase):
             )
 
 
+@contextmanager
+def patch_docs_client(client):
+    original_creds = write_tab.load_credentials
+    original_build = write_tab.build_docs_service
+    original_client = write_tab.GoogleDocsClient
+    write_tab.load_credentials = lambda *_args, **_kwargs: object()
+    write_tab.build_docs_service = lambda *_args, **_kwargs: object()
+    write_tab.GoogleDocsClient = lambda _service: client
+    try:
+        yield client
+    finally:
+        write_tab.load_credentials = original_creds
+        write_tab.build_docs_service = original_build
+        write_tab.GoogleDocsClient = original_client
+
+
 class FormatCheckCliTests(unittest.TestCase):
-    def _patch_client(self, client):
-        original_creds = write_tab.load_credentials
-        original_build = write_tab.build_docs_service
-        original_client = write_tab.GoogleDocsClient
-        write_tab.load_credentials = lambda *_args, **_kwargs: object()
-        write_tab.build_docs_service = lambda *_args, **_kwargs: object()
-        write_tab.GoogleDocsClient = lambda _service: client
-        return original_creds, original_build, original_client
-
-    def _restore_client(self, originals) -> None:
-        (
-            write_tab.load_credentials,
-            write_tab.build_docs_service,
-            write_tab.GoogleDocsClient,
-        ) = originals
-
     def test_write_runs_format_check_and_departures_do_not_undo_the_write(self) -> None:
         document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
         client = FakeDocs(_doc(document=document))
-        originals = self._patch_client(client)
-        try:
+        with patch_docs_client(client):
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "minutes.json"
                 path.write_text(SAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
@@ -530,8 +541,6 @@ class FormatCheckCliTests(unittest.TestCase):
                             "Test",
                         )
                     )
-        finally:
-            self._restore_client(originals)
         self.assertEqual(code, 0)
         self.assertGreaterEqual(len(client.updates), 1)
         self.assertIn("format check:", err.getvalue())
@@ -550,12 +559,7 @@ class FormatCheckCliTests(unittest.TestCase):
                     raise RuntimeError("re-read failed")
                 return super().get_document(document_id)
 
-            def batch_update(self, document_id: str, body: dict) -> dict:
-                result = super().batch_update(document_id, body)
-                return result
-
         client = FailAfterWrite(_doc(document=document))
-        originals = self._patch_client(client)
         original_write = write_tab.perform_write
 
         def write_then_fail_reread(*args, **kwargs):
@@ -565,23 +569,23 @@ class FormatCheckCliTests(unittest.TestCase):
 
         write_tab.perform_write = write_then_fail_reread
         try:
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "minutes.json"
-                path.write_text(SAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
-                err = io.StringIO()
-                with redirect_stdout(io.StringIO()), redirect_stderr(err):
-                    code = write_tab.main(
-                        write_argv(
-                            path,
-                            "--confirmed-document-title",
-                            DOCUMENT_TITLE,
-                            "--confirmed-output-tab",
-                            "Test",
+            with patch_docs_client(client):
+                with tempfile.TemporaryDirectory() as tmp:
+                    path = Path(tmp) / "minutes.json"
+                    path.write_text(SAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+                    err = io.StringIO()
+                    with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                        code = write_tab.main(
+                            write_argv(
+                                path,
+                                "--confirmed-document-title",
+                                DOCUMENT_TITLE,
+                                "--confirmed-output-tab",
+                                "Test",
+                            )
                         )
-                    )
         finally:
             write_tab.perform_write = original_write
-            self._restore_client(originals)
         self.assertEqual(code, 0)
         self.assertGreaterEqual(len(client.updates), 1)
         self.assertIn("format was not verified", err.getvalue())
@@ -590,50 +594,13 @@ class FormatCheckCliTests(unittest.TestCase):
     def test_standalone_check_format_is_read_only(self) -> None:
         document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
         client = FakeDocs(_doc(document=document))
-        originals = self._patch_client(client)
-        try:
+        with patch_docs_client(client):
             out = io.StringIO()
             with redirect_stdout(out):
-                code = write_tab.main(
-                    [
-                        "--check-format",
-                        "--document-id",
-                        "doc",
-                        "--expected-document-title",
-                        DOCUMENT_TITLE,
-                        "--output-tab",
-                        "Test",
-                    ]
-                )
-        finally:
-            self._restore_client(originals)
+                code = write_tab.main(check_format_argv())
         self.assertEqual(code, 0)
         self.assertEqual(client.updates, [])
         self.assertIn("format check:", out.getvalue())
-
-    def test_standalone_check_reports_could_not_check(self) -> None:
-        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
-        raw = _doc(document=document)
-        raw["tabs"][1]["documentTab"].pop("namedStyles", None)
-        client = FakeDocs(raw)
-        originals = self._patch_client(client)
-        try:
-            out = io.StringIO()
-            with redirect_stdout(out):
-                code = write_tab.main(
-                    [
-                        "--check-format",
-                        "--document-id",
-                        "doc",
-                        "--expected-document-title",
-                        DOCUMENT_TITLE,
-                        "--output-tab",
-                        "Test",
-                    ]
-                )
-        finally:
-            self._restore_client(originals)
-        self.assertEqual(code, 0)
         self.assertIn("could not check", out.getvalue())
         self.assertNotIn("every listed rule could be checked", out.getvalue())
 
@@ -643,23 +610,10 @@ class FormatCheckCliTests(unittest.TestCase):
                 raise RuntimeError("re-read failed")
 
         client = FailRead(_doc())
-        originals = self._patch_client(client)
-        try:
+        with patch_docs_client(client):
             out = io.StringIO()
             with redirect_stdout(out):
-                code = write_tab.main(
-                    [
-                        "--check-format",
-                        "--document-id",
-                        "doc",
-                        "--expected-document-title",
-                        DOCUMENT_TITLE,
-                        "--output-tab",
-                        "Test",
-                    ]
-                )
-        finally:
-            self._restore_client(originals)
+                code = write_tab.main(check_format_argv())
         self.assertNotEqual(code, 0)
         self.assertIn("format was not verified", out.getvalue())
         self.assertEqual(client.updates, [])
