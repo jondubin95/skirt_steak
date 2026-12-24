@@ -489,5 +489,150 @@ class ConfirmationTests(unittest.TestCase):
             )
 
 
+class FormatCheckCliTests(unittest.TestCase):
+    def _patch_client(self, client):
+        original_creds = write_tab.load_credentials
+        original_build = write_tab.build_docs_service
+        original_client = write_tab.GoogleDocsClient
+        write_tab.load_credentials = lambda *_args, **_kwargs: object()
+        write_tab.build_docs_service = lambda *_args, **_kwargs: object()
+        write_tab.GoogleDocsClient = lambda _service: client
+        return original_creds, original_build, original_client
+
+    def _restore_client(self, originals) -> None:
+        (
+            write_tab.load_credentials,
+            write_tab.build_docs_service,
+            write_tab.GoogleDocsClient,
+        ) = originals
+
+    def test_write_runs_format_check_and_departures_do_not_undo_the_write(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+        client = FakeDocs(_doc(document=document))
+        originals = self._patch_client(client)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "minutes.json"
+                path.write_text(SAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+                out = io.StringIO()
+                err = io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = write_tab.main(
+                        write_argv(
+                            path,
+                            "--confirmed-document-title",
+                            DOCUMENT_TITLE,
+                            "--confirmed-output-tab",
+                            "Test",
+                        )
+                    )
+        finally:
+            self._restore_client(originals)
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(len(client.updates), 1)
+        self.assertIn("format check:", err.getvalue())
+        self.assertIn("departure", err.getvalue())
+
+    def test_write_says_format_was_not_verified_when_reread_fails(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+
+        class FailAfterWrite(FakeDocs):
+            def __init__(self, doc: dict) -> None:
+                super().__init__(doc)
+                self.fail_reads = False
+
+            def get_document(self, document_id: str) -> dict:
+                if self.fail_reads:
+                    raise RuntimeError("re-read failed")
+                return super().get_document(document_id)
+
+            def batch_update(self, document_id: str, body: dict) -> dict:
+                result = super().batch_update(document_id, body)
+                return result
+
+        client = FailAfterWrite(_doc(document=document))
+        originals = self._patch_client(client)
+        original_write = write_tab.perform_write
+
+        def write_then_fail_reread(*args, **kwargs):
+            summary = original_write(*args, **kwargs)
+            client.fail_reads = True
+            return summary
+
+        write_tab.perform_write = write_then_fail_reread
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "minutes.json"
+                path.write_text(SAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+                err = io.StringIO()
+                with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                    code = write_tab.main(
+                        write_argv(
+                            path,
+                            "--confirmed-document-title",
+                            DOCUMENT_TITLE,
+                            "--confirmed-output-tab",
+                            "Test",
+                        )
+                    )
+        finally:
+            write_tab.perform_write = original_write
+            self._restore_client(originals)
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(len(client.updates), 1)
+        self.assertIn("format was not verified", err.getvalue())
+        self.assertNotIn("no departures", err.getvalue())
+
+    def test_standalone_check_format_is_read_only(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+        client = FakeDocs(_doc(document=document))
+        originals = self._patch_client(client)
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = write_tab.main(
+                    [
+                        "--check-format",
+                        "--document-id",
+                        "doc",
+                        "--expected-document-title",
+                        DOCUMENT_TITLE,
+                        "--output-tab",
+                        "Test",
+                    ]
+                )
+        finally:
+            self._restore_client(originals)
+        self.assertEqual(code, 0)
+        self.assertEqual(client.updates, [])
+        self.assertIn("format check:", out.getvalue())
+
+    def test_standalone_check_reports_could_not_check(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+        raw = _doc(document=document)
+        raw["tabs"][1]["documentTab"].pop("namedStyles", None)
+        client = FakeDocs(raw)
+        originals = self._patch_client(client)
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = write_tab.main(
+                    [
+                        "--check-format",
+                        "--document-id",
+                        "doc",
+                        "--expected-document-title",
+                        DOCUMENT_TITLE,
+                        "--output-tab",
+                        "Test",
+                    ]
+                )
+        finally:
+            self._restore_client(originals)
+        self.assertEqual(code, 0)
+        self.assertIn("could not check", out.getvalue())
+        self.assertNotIn("every listed rule could be checked", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

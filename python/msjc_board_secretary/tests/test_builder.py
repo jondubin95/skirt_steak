@@ -112,7 +112,11 @@ class BuilderTests(unittest.TestCase):
             if not style or style.get("fields") != "bold,fontSize,weightedFontFamily,foregroundColor":
                 continue
             self.assertEqual(style["textStyle"]["fontSize"]["magnitude"], 13)
-            self.assertTrue(style["textStyle"]["bold"])
+            self.assertFalse(style["textStyle"]["bold"])
+            color = style["textStyle"]["foregroundColor"]["color"]["rgbColor"]
+            self.assertAlmostEqual(color["red"], 0x43 / 255)
+            self.assertAlmostEqual(color["green"], 0x43 / 255)
+            self.assertAlmostEqual(color["blue"], 0x43 / 255)
 
     def test_nested_bullet_requests(self) -> None:
         paragraphs = document_to_paragraphs(
@@ -173,7 +177,7 @@ class BuilderTests(unittest.TestCase):
         styled = [
             r["updateTextStyle"]["range"]
             for r in reqs
-            if r.get("updateTextStyle", {}).get("fields") == "weightedFontFamily"
+            if r.get("updateTextStyle", {}).get("fields") == "fontSize,weightedFontFamily"
         ]
         self.assertEqual(styled[0]["endIndex"], 1 + docs_len(text))
 

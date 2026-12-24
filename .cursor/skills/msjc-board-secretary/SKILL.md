@@ -24,7 +24,8 @@ The source document, the target month, year, and meeting date, and the Notes tab
 
 - **Drive** (`plugin-google-drive-google-drive`): `copy_file` and `update_file` for the monthly copy and rename. `search_files` and `read_file_content` are lookup only. Do not write minutes text through Drive.
 - **Docs read**: use the local `google-docs` server's `read_doc` when that server is connected. If Cursor left the project server disabled, read through the connected Google Docs plugin `read_document` (`plugin-google-docs-google-docs`). Do not call `update_doc`, `batchUpdate`, or any other Docs write.
-- **Writer**: `python python/msjc_board_secretary/write_tab.py`. Dry-run is the default. A write needs `--write`, `--expected-document-title`, `--input-tab`, `--output-tab`, and `--document-id`. That script is the only minutes write.
+- **Writer**: `python python/msjc_board_secretary/write_tab.py`. Dry-run is the default. A write needs `--write`, `--expected-document-title`, `--input-tab`, `--output-tab`, and `--document-id`. That script is the only minutes write. After every successful write or replace, the script re-reads the output tab and prints a format check. That check reports departures and does not undo the write.
+- **Format check**: `python python/msjc_board_secretary/write_tab.py --check-format --document-id ... --expected-document-title ... --output-tab ...`. Read-only. Use it after any edit made outside the writer, and again before telling the user a draft is ready. It reads only the named output tab.
 
 If neither the local server nor the plugin read is available, stop and say so. Do not fall back to a plain-text Drive write or to unrestricted Docs updates. A disabled local server is not a stop when the plugin read is connected.
 
@@ -48,7 +49,7 @@ Do not hand the user the command. The person approves the sign-in prompt where i
 <!-- step-8 -->
 8. Run the writer with `--write` and those exact titles, plus `--confirmed-document-title` and `--confirmed-output-tab` set to the same two strings. The writer refuses the full-tab replace until both match. That full write is for the first fold-in, or for a change that adds, removes, or reorders paragraphs. A later wording fix uses `--replace` together with `--write`, as Corrections describes. Keep the JSON file until the user says the minutes are finished. When pass 1 has replaced the tab and a later pass fails, keep that file and re-run the same command with `--write`. The retry rebuilds the tab from it.
 <!-- step-9 -->
-9. Reply with the document title, output tab, and URL. Do not paste the minutes text back into the chat.
+9. If the Minutes tab was edited outside the writer, run `--check-format` on that output tab. Run `--check-format` again before telling the user a draft is ready. Then reply with the document title, output tab, URL, and the format-check result. If the check says the format was not verified, say that. Do not paste the minutes text back into the chat.
 
 ### Corrections
 
@@ -58,7 +59,7 @@ A wording fix is one exact phrase that already appears once on the Minutes tab. 
 
 If the user has edited the Minutes tab by hand, those edits are the current text. A structural rewrite must re-read that live tab into the JSON first. Do not write an older JSON back over those edits.
 
-After a find-and-replace in the doc, check that the replaced text kept the surrounding bold, italic, and underline formatting.
+After a find-and-replace in the doc, check that the replaced text kept the surrounding bold, italic, and underline formatting. The writer prints the format check after `--replace`. If the Minutes tab was edited by hand or by another tool, run `--check-format` afterward.
 
 ### Executive session
 
@@ -92,7 +93,7 @@ How much discussion the restricted full document retains is a board choice; do n
 
 ### Hard rules
 
-- Section headings are title text only (`Accept Minutes`). The writer supplies the uppercase-Roman glyph, Arial 13pt bold black, and the blank line before each section.
+- Section headings are title text only (`Accept Minutes`). The writer supplies the uppercase-Roman glyph, Arial 13pt not bold, gray `#434343`, no space above or below, a 30pt right indent, and the blank line before each section. The Docs API updates a list glyph to match the heading text style, and it has no separate request that keeps the glyph bold while the heading text is not bold.
 - Standard order: D'var Torah, Accept Minutes, Executive Director Update, Journal Dinner Updates (or the event name in the notes), Committee Items. Insert an unanticipated major section where the notes place it and keep the Roman sequence contiguous.
 - The last three sections are always Old Business, New Business, and Adjournment. Under an empty one, the body is `None.`
 - Under Committee Items, standard sub-headings are Events Committee, Education Committee, Gabbai Committee, and Growth Committee. A topic that does not fit gets its own sub-heading in the notes' words.

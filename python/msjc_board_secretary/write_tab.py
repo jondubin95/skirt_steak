@@ -29,6 +29,10 @@ from msjc_board_secretary.builder import (  # noqa: E402
     strip_spilled_bullets,
 )
 from msjc_board_secretary.draft_check import draft_check_warnings  # noqa: E402
+from msjc_board_secretary.format_check import (  # noqa: E402
+    FormatCheckError,
+    check_minutes_format,
+)
 from msjc_board_secretary.schema import (  # noqa: E402
     MinutesDocument,
     WriteGuardError,
@@ -385,6 +389,34 @@ def perform_replace(
     }
 
 
+def report_format_check(
+    client: Any,
+    *,
+    document_id: str,
+    expected_title: str,
+    output_tab: str,
+    output_stream: TextIO,
+) -> None:
+    """Re-read the output tab and print format departures. Never writes."""
+    try:
+        doc = client.get_document(document_id)
+        actual_title = str(doc.get("title") or "")
+        if actual_title != expected_title:
+            raise FormatCheckError(
+                f"document title {actual_title!r} does not match expected {expected_title!r}"
+            )
+        report = check_minutes_format(doc, output_tab)
+    except (FormatCheckError, WriteGuardError, OSError, ValueError, KeyError, TypeError) as exc:
+        print(f"format was not verified: {exc}", file=output_stream)
+        return
+    except Exception as exc:  # noqa: BLE001
+        # A Docs read can fail with a client error that is not one of the types above.
+        # The write already succeeded; say the format was not verified instead of staying silent.
+        print(f"format was not verified: {exc}", file=output_stream)
+        return
+    print(report.render(), file=output_stream)
+
+
 def _load_document(path: Path) -> MinutesDocument:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
@@ -418,6 +450,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Private JSON with find and replaceWith. Changes one phrase on the output tab.",
     )
     parser.add_argument("--write", action="store_true", help="Mutate the output tab.")
+    parser.add_argument(
+        "--check-format",
+        action="store_true",
+        help="Read the output tab and print format departures. Does not write.",
+    )
     parser.add_argument("--document-id", default="")
     parser.add_argument("--expected-document-title", default="")
     parser.add_argument("--input-tab", default="")
@@ -435,6 +472,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--creds", default=str(DEFAULT_CREDS))
     parser.add_argument("--token", default=str(DEFAULT_TOKEN))
     args = parser.parse_args(argv)
+
+    if args.check_format:
+        if args.write or args.input or args.replace:
+            raise SystemExit("pass --check-format alone, without --write, --input, or --replace")
+        _require_flags(args, _REPLACE_FLAGS, "check format")
+        creds = load_credentials(Path(args.creds), Path(args.token))
+        client = GoogleDocsClient(build_docs_service(creds))
+        report_format_check(
+            client,
+            document_id=args.document_id,
+            expected_title=args.expected_document_title,
+            output_tab=args.output_tab,
+            output_stream=sys.stdout,
+        )
+        return 0
 
     if args.replace:
         if args.input:
@@ -465,10 +517,17 @@ def main(argv: list[str] | None = None) -> int:
         except WriteGuardError as exc:
             raise SystemExit(str(exc)) from exc
         print(json.dumps(summary, indent=2))
+        report_format_check(
+            client,
+            document_id=args.document_id,
+            expected_title=args.expected_document_title,
+            output_tab=args.output_tab,
+            output_stream=sys.stderr,
+        )
         return 0
 
     if not args.input:
-        raise SystemExit("pass --input or --replace")
+        raise SystemExit("pass --input, --replace, or --check-format")
 
     document = _load_document(Path(args.input))
     reasons: list[str] = []
@@ -519,6 +578,13 @@ def main(argv: list[str] | None = None) -> int:
     except WriteGuardError as exc:
         raise SystemExit(str(exc)) from exc
     print(json.dumps(summary, indent=2))
+    report_format_check(
+        client,
+        document_id=args.document_id,
+        expected_title=args.expected_document_title,
+        output_tab=args.output_tab,
+        output_stream=sys.stderr,
+    )
     return 0
 
 

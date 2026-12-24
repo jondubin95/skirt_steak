@@ -21,11 +21,11 @@ The agent supplies title text only. The writer generates glyphs, spacing, and st
 |---|---|---|
 | Masthead | `date`, `organization`, `title` | Date at 12pt. Organization and title centered, underlined; organization 14pt bold. |
 | Attendance | `label` plus `groups` or `names` | Label at 12pt. Each group is a bullet whose category prefix is bold 12pt (`Officers: Sam Ortiz`). |
-| Section | `title` | Blank paragraph, then a `HEADING_3` whose text is the title only. One `UPPER_ROMAN` list (`glyphFormat` `%0.`) covers every section. Run override: Arial, 13pt, bold, black. |
+| Section | `title` | Blank paragraph, then a `HEADING_3` whose text is the title only. One `UPPER_ROMAN` list (`glyphFormat` `%0.`) covers every section. Run override: Arial, 13pt, not bold, `#434343`. Paragraph override: space above 0, space below 0, right indent 30pt. |
 | Presenter | `text` | Italic normal paragraph, for example `Presented by Alex Rivera.` |
 | Bullet | `text`, `level` | Default disc list. Level is leading tabs, not typed spaces. Body stays Arial 11. |
-| Motion | `body`, optional `verdict` | Plain paragraph, 12pt below, no border. The whole line is underlined. `Motion` and `Motion Passes.` or `Motion Fails.` are bold. |
-| Paragraph | `text`, optional `italic` | Normal paragraph. `italic: true` italicizes the whole line. `None.` is not a list item. |
+| Motion | `body`, optional `verdict` | Plain paragraph at the left margin, 12pt below, no border. The whole line is underlined. `Motion` and `Motion Passes.` or `Motion Fails.` are bold. |
+| Paragraph | `text`, optional `italic` | Normal paragraph. A plain paragraph directly under a heading has 12pt space after. `italic: true` italicizes the whole line. `None.` is not a list item. |
 
 Do not type `### I.` or a blockquote. Those forms are not the minutes.
 
@@ -33,7 +33,7 @@ Named styles on a typical source doc are not the minutes look (`HEADING_3` is 14
 
 Do not use the `BULLET_DISC_CIRCLE_SQUARE` preset in a hand edit. `disc_requests` is the pass that creates disc glyphs, and that pass currently sends `bulletPreset` `BULLET_DISC_CIRCLE_SQUARE`.
 
-Do not leave a section heading as only the raw `HEADING_3` named style. The writer does not emit 14pt gray, 16pt above, or 4pt below. `requests_for_replace` sets `namedStyleType` to `HEADING_3` with `spaceAbove` 0 and `spaceBelow` 0, then overrides the run with `HEADING_TEXT_STYLE`: Arial, 13pt, bold, black. A blank paragraph is inserted before each section.
+Do not leave a section heading as only the raw `HEADING_3` named style. That named style is 14pt, 16pt above, and 4pt below. `requests_for_replace` sets `namedStyleType` to `HEADING_3` with `spaceAbove` 0, `spaceBelow` 0, and `indentEnd` 30, then overrides the run with `HEADING_TEXT_STYLE`: Arial, 13pt, not bold, `#434343`. A blank paragraph is inserted before each section. The format checker resolves a missing run size from the named style, so a copied heading that kept only `HEADING_3` is reported as 14pt.
 
 ## Bullet voice
 

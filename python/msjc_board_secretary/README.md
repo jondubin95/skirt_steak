@@ -39,6 +39,14 @@ A one-phrase change uses `--replace` instead of rebuilding the tab. The file is 
 
 Stdout is a short summary (title, tab, request counts, URL). It does not print the minutes text.
 
+After every successful write or replace, the script re-reads the output tab and prints a format check on stderr. The check reports departures from the accepted minutes format and does not undo the write. If the re-read or the check fails, it prints `format was not verified`. A standalone read-only check is:
+
+```bash
+python python/msjc_board_secretary/write_tab.py --check-format --document-id DOC --expected-document-title 'April 2026 Board Meeting Minutes 20260412' --output-tab Minutes
+```
+
+That command does not write, and it reads only the named output tab. The report says what was checked, what departed, and what could not be checked.
+
 ## Revisions CLI
 
 `revisions.py` is read-only. It lists Drive revisions, exports them, and writes comments. It does not edit the doc. Scope is `drive.readonly` only. That scope can read the whole Drive, not only this document. That is a different token from the writer.

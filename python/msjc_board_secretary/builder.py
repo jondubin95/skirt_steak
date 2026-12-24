@@ -8,22 +8,22 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .format_spec import (
+    ATTENDANCE_FONT_SIZE_PT,
+    BODY_TEXT_FIELDS,
+    BODY_TEXT_STYLE,
+    DATE_FONT_SIZE_PT,
+    HEADING_PARAGRAPH_FIELDS,
+    HEADING_PARAGRAPH_STYLE,
+    HEADING_TEXT_FIELDS,
+    HEADING_TEXT_STYLE,
+    INTRO_PARAGRAPH_FIELDS,
+    INTRO_PARAGRAPH_STYLE,
+    MOTION_PARAGRAPH_FIELDS,
+    MOTION_PARAGRAPH_STYLE,
+)
 from .schema import MinutesDocument, MinutesItem, is_empty_section_paragraph
 
-HEADING_TEXT_STYLE = {
-    "bold": True,
-    "fontSize": {"magnitude": 13, "unit": "PT"},
-    "weightedFontFamily": {"fontFamily": "Arial", "weight": 400},
-    "foregroundColor": {"color": {"rgbColor": {"red": 0, "green": 0, "blue": 0}}},
-}
-HEADING_TEXT_FIELDS = "bold,fontSize,weightedFontFamily,foregroundColor"
-BODY_TEXT_STYLE = {"weightedFontFamily": {"fontFamily": "Arial", "weight": 400}}
-BODY_TEXT_FIELDS = "weightedFontFamily"
-MOTION_PARAGRAPH_STYLE = {
-    "namedStyleType": "NORMAL_TEXT",
-    "spaceBelow": {"magnitude": 12, "unit": "PT"},
-    "indentEnd": {"magnitude": 30, "unit": "PT"},
-}
 VERDICT_TEXT = {"passes": "Motion Passes.", "fails": "Motion Fails."}
 
 
@@ -97,14 +97,21 @@ def _attendance_paragraphs(item: MinutesItem) -> list[Paragraph]:
                     "bullet",
                     text,
                     spans=[
-                        Span(0, docs_len(label), bold=True, size=12),
-                        Span(docs_len(label), docs_len(text), size=12),
+                        Span(0, docs_len(label), bold=True, size=ATTENDANCE_FONT_SIZE_PT),
+                        Span(docs_len(label), docs_len(text), size=ATTENDANCE_FONT_SIZE_PT),
                     ],
                 )
             )
         return out
     if item.names:
-        out.append(para("bullet", ", ".join(item.names)))
+        names = ", ".join(item.names)
+        out.append(
+            para(
+                "bullet",
+                names,
+                spans=[Span(0, docs_len(names), size=ATTENDANCE_FONT_SIZE_PT)],
+            )
+        )
     return out
 
 
@@ -204,12 +211,8 @@ def requests_for_replace(
                 {
                     "updateParagraphStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end},
-                        "paragraphStyle": {
-                            "namedStyleType": "HEADING_3",
-                            "spaceAbove": {"magnitude": 0, "unit": "PT"},
-                            "spaceBelow": {"magnitude": 0, "unit": "PT"},
-                        },
-                        "fields": "namedStyleType,spaceAbove,spaceBelow",
+                        "paragraphStyle": HEADING_PARAGRAPH_STYLE,
+                        "fields": HEADING_PARAGRAPH_FIELDS,
                     }
                 }
             )
@@ -219,7 +222,7 @@ def requests_for_replace(
                     "updateParagraphStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end},
                         "paragraphStyle": MOTION_PARAGRAPH_STYLE,
-                        "fields": "namedStyleType,spaceBelow,indentEnd",
+                        "fields": MOTION_PARAGRAPH_FIELDS,
                     }
                 }
             )
@@ -238,11 +241,8 @@ def requests_for_replace(
                 {
                     "updateParagraphStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end},
-                        "paragraphStyle": {
-                            "namedStyleType": "NORMAL_TEXT",
-                            "spaceBelow": {"magnitude": 12, "unit": "PT"},
-                        },
-                        "fields": "namedStyleType,spaceBelow",
+                        "paragraphStyle": INTRO_PARAGRAPH_STYLE,
+                        "fields": INTRO_PARAGRAPH_FIELDS,
                     }
                 }
             )
@@ -301,12 +301,12 @@ def requests_for_replace(
                 {
                     "updateTextStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end - 1},
-                        "textStyle": {"fontSize": {"magnitude": 12, "unit": "PT"}},
+                        "textStyle": {"fontSize": {"magnitude": DATE_FONT_SIZE_PT, "unit": "PT"}},
                         "fields": "fontSize",
                     }
                 }
             )
-        elif item["kind"] == "bullet":
+        elif item["kind"] in {"bullet", "presenter", "normal"}:
             reqs.append(
                 {
                     "updateTextStyle": {
@@ -504,7 +504,7 @@ def strip_spilled_bullets(tab_id: str, tab: dict[str, Any]) -> list[dict[str, An
                     "updateParagraphStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end},
                         "paragraphStyle": MOTION_PARAGRAPH_STYLE,
-                        "fields": "namedStyleType,spaceBelow,indentEnd",
+                        "fields": MOTION_PARAGRAPH_FIELDS,
                     }
                 }
             )
