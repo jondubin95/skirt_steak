@@ -15,6 +15,7 @@ from .format_spec import (
     ATTENDANCE_LABEL,
     BODY_FONT_SIZE_PT,
     COLOR_TOLERANCE,
+    FONT_FAMILY,
     FONT_SIZE_TOLERANCE_PT,
     HEADING_BOLD,
     HEADING_COLOR_HEX,
@@ -32,12 +33,13 @@ from .format_spec import (
 )
 
 CHECKED_RULES = (
-    "heading named style, size, weight, color, spacing, and right indent",
+    "heading named style, size, weight, color, font family, spacing, and right indent",
     "one empty paragraph before each heading",
     "no empty paragraph after a heading or presenter line",
     "no empty paragraph before a motion that follows discussion",
-    "attendance size and bold category labels",
-    "body and bullet size",
+    "no unexpected blank in the body, including a trailing blank",
+    "attendance size, font family, and bold category labels",
+    "body and bullet size and font family",
     "motion left margin and space after",
     "introductory paragraph directly under a heading with space after",
     "heading glyph bold, when the API returns that style",
@@ -173,42 +175,126 @@ def _resolved_bold(run_style: dict[str, Any], named_text: dict[str, Any]) -> boo
     return bool(bold_value)
 
 
+def _append_once(items: list[str], value: str) -> None:
+    if value not in items:
+        items.append(value)
+
+
+def _font_family(style: dict[str, Any]) -> str | None:
+    weighted = style.get("weightedFontFamily")
+    if isinstance(weighted, dict) and weighted.get("fontFamily"):
+        return str(weighted["fontFamily"])
+    family = style.get("fontFamily")
+    if family:
+        return str(family)
+    return None
+
+
+def _resolved_font_family(
+    run_style: dict[str, Any], named_text: dict[str, Any]
+) -> tuple[str | None, str]:
+    family = _font_family(run_style)
+    if family:
+        return family, "run"
+    family = _font_family(named_text)
+    if family:
+        return family, "named style"
+    if "weightedFontFamily" in run_style or "fontFamily" in run_style:
+        return None, "run"
+    if "weightedFontFamily" in named_text or "fontFamily" in named_text:
+        return None, "named style"
+    return None, "missing"
+
+
 def _check_run_font_size(
     report: FormatReport,
     index: int,
-    text: str,
+    kind: str,
     runs: list[dict[str, Any]],
     named_text: dict[str, Any],
     expected: float,
     rule: str,
 ) -> None:
     if not runs:
-        report.could_not_check.append(f"{_label(index, text)}: {rule}")
+        _append_once(report.could_not_check, f"{_label(index, kind)}: {rule}")
         return
+    missing_source = None
+    wrong_size = None
     for run in runs:
         size_value, size_source = _resolved_text_value(
             run.get("textStyle") or {}, named_text, "fontSize"
         )
         size = _dimension_pt(size_value) if isinstance(size_value, dict) else None
         if size is None:
-            report.could_not_check.append(
-                f"{_label(index, text)}: {rule} ({size_source})"
-            )
-        elif not _near(size, expected):
-            report.findings.append(
-                _finding(index, text, rule, f"{expected:g}pt", f"{size:g}pt")
-            )
+            missing_source = size_source
+        elif not _near(size, expected) and wrong_size is None:
+            wrong_size = size
+    if missing_source is not None:
+        _append_once(
+            report.could_not_check,
+            f"{_label(index, kind)}: {rule} ({missing_source})",
+        )
+    if wrong_size is not None:
+        _append_once(
+            report.findings,
+            _finding(index, kind, rule, f"{expected:g}pt", f"{wrong_size:g}pt"),
+        )
 
 
-def _label(index: int, text: str) -> str:
-    shown = text.strip() or "(empty paragraph)"
-    if len(shown) > 60:
-        shown = shown[:57] + "..."
-    return f"paragraph {index} {shown!r}"
+def _check_run_font_family(
+    report: FormatReport,
+    index: int,
+    kind: str,
+    runs: list[dict[str, Any]],
+    named_text: dict[str, Any],
+    rule: str,
+) -> None:
+    if not runs:
+        _append_once(report.could_not_check, f"{_label(index, kind)}: {rule}")
+        return
+    missing_source = None
+    wrong_family = None
+    for run in runs:
+        family, family_source = _resolved_font_family(
+            run.get("textStyle") or {}, named_text
+        )
+        if family is None:
+            missing_source = family_source
+        elif family.casefold() != FONT_FAMILY.casefold() and wrong_family is None:
+            wrong_family = family
+    if missing_source is not None:
+        _append_once(
+            report.could_not_check,
+            f"{_label(index, kind)}: {rule} ({missing_source})",
+        )
+    if wrong_family is not None:
+        _append_once(
+            report.findings,
+            _finding(index, kind, rule, FONT_FAMILY, wrong_family),
+        )
 
 
-def _finding(index: int, text: str, rule: str, expected: str, actual: str) -> str:
-    return f"{_label(index, text)}: {rule}: expected {expected}, actual {actual}"
+def _label(index: int, kind: str) -> str:
+    return f"paragraph {index} ({kind})"
+
+
+def _finding(index: int, kind: str, rule: str, expected: str, actual: str) -> str:
+    return f"{_label(index, kind)}: {rule}: expected {expected}, actual {actual}"
+
+
+def _paragraph_kind(item: dict[str, Any], attendance: bool = False) -> str:
+    if item["empty"]:
+        return "blank"
+    named_type = item["style"].get("namedStyleType") or "NORMAL_TEXT"
+    if named_type == HEADING_NAMED_STYLE:
+        return "heading"
+    if _is_presenter(item["text"]):
+        return "presenter"
+    if _is_motion(item["text"]):
+        return "motion"
+    if attendance or item["text"].strip() == ATTENDANCE_LABEL:
+        return "attendance"
+    return "body"
 
 
 def _is_presenter(text: str) -> bool:
@@ -264,27 +350,6 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
         if text.strip() == ATTENDANCE_LABEL or named_type == HEADING_NAMED_STYLE:
             body_started = True
 
-        if (
-            body_started
-            and index > 0
-            and parsed[index - 1]["empty"]
-            and not item["empty"]
-            and named_type != HEADING_NAMED_STYLE
-            and text.strip() != ATTENDANCE_LABEL
-            and not _is_motion(text)
-            and not _is_presenter(text)
-            and not _blank_after_heading_or_presenter(parsed, index)
-        ):
-            report.findings.append(
-                _finding(
-                    index,
-                    text,
-                    "unexpected blank",
-                    "none",
-                    "1",
-                )
-            )
-
         if named_type == HEADING_NAMED_STYLE:
             heading_seen = True
             reported_missing_glyph = _check_heading(
@@ -297,7 +362,6 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
                 reported_missing_glyph,
             )
             _check_blank_before_heading(report, parsed, index)
-            _check_no_blank_after(report, parsed, index, "heading")
             continue
 
         if item["empty"] or not body_started:
@@ -309,17 +373,17 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
 
         if _is_motion(text):
             _check_motion(report, index, item, named_paragraph)
-            _check_no_blank_before_motion(report, parsed, index)
             continue
 
         if _is_presenter(text):
             _check_body_size(report, index, item, named_text, "presenter")
-            _check_no_blank_after(report, parsed, index, "presenter")
             continue
 
         _check_body_size(report, index, item, named_text, "body")
         if _is_intro_paragraph(parsed, index):
             _check_intro(report, index, item, named_paragraph)
+
+    _check_blank_runs(report, parsed)
 
     if not heading_seen:
         report.findings.append(
@@ -352,16 +416,6 @@ def _attendance_indexes(parsed: list[dict[str, Any]]) -> set[int]:
     return indexes
 
 
-def _blank_after_heading_or_presenter(
-    parsed: list[dict[str, Any]], index: int
-) -> bool:
-    previous = _previous_nonempty(parsed, index)
-    if previous is None:
-        return False
-    previous_style = previous["style"].get("namedStyleType") or "NORMAL_TEXT"
-    return previous_style == HEADING_NAMED_STYLE or _is_presenter(previous["text"])
-
-
 def _check_heading(
     report: FormatReport,
     index: int,
@@ -371,7 +425,7 @@ def _check_heading(
     lists: dict[str, Any],
     reported_missing_glyph: bool,
 ) -> bool:
-    text = item["text"]
+    kind = "heading"
     style = item["style"]
     for field_name, expected, rule in (
         ("spaceAbove", HEADING_SPACE_ABOVE_PT, "heading space above"),
@@ -380,53 +434,72 @@ def _check_heading(
     ):
         actual, source = _resolved_paragraph_value(style, named_paragraph, field_name)
         if actual is None:
-            report.could_not_check.append(
-                f"{_label(index, text)}: {rule} ({source})"
+            _append_once(
+                report.could_not_check,
+                f"{_label(index, kind)}: {rule} ({source})",
             )
             continue
         if not _near(actual, expected):
-            report.findings.append(
-                _finding(index, text, rule, f"{expected:g}pt", f"{actual:g}pt")
+            _append_once(
+                report.findings,
+                _finding(index, kind, rule, f"{expected:g}pt", f"{actual:g}pt"),
             )
 
     runs = item["runs"]
     if not runs:
-        report.could_not_check.append(f"{_label(index, text)}: heading text style")
+        _append_once(
+            report.could_not_check, f"{_label(index, kind)}: heading text style"
+        )
     else:
         _check_run_font_size(
             report,
             index,
-            text,
+            kind,
             runs,
             named_text,
             HEADING_FONT_SIZE_PT,
             "heading font size",
         )
+        _check_run_font_family(
+            report, index, kind, runs, named_text, "heading font family"
+        )
+    wrong_bold = None
+    missing_color_source = None
+    wrong_color = None
     for run in runs:
         run_style = run.get("textStyle") or {}
         bold = _resolved_bold(run_style, named_text)
-        if bold != HEADING_BOLD:
-            report.findings.append(
-                _finding(index, text, "heading bold", str(HEADING_BOLD), str(bold))
-            )
+        if bold != HEADING_BOLD and wrong_bold is None:
+            wrong_bold = bold
         color_value, color_source = _resolved_text_value(
             run_style, named_text, "foregroundColor"
         )
         rgb = _rgb(color_value) if color_value else None
         if rgb is None:
-            report.could_not_check.append(
-                f"{_label(index, text)}: heading color ({color_source})"
-            )
-        elif not _color_matches(rgb):
-            report.findings.append(
-                _finding(
-                    index,
-                    text,
-                    "heading color",
-                    HEADING_COLOR_HEX,
-                    _hex(rgb),
-                )
-            )
+            missing_color_source = color_source
+        elif not _color_matches(rgb) and wrong_color is None:
+            wrong_color = rgb
+    if wrong_bold is not None:
+        _append_once(
+            report.findings,
+            _finding(index, kind, "heading bold", str(HEADING_BOLD), str(wrong_bold)),
+        )
+    if missing_color_source is not None:
+        _append_once(
+            report.could_not_check,
+            f"{_label(index, kind)}: heading color ({missing_color_source})",
+        )
+    if wrong_color is not None:
+        _append_once(
+            report.findings,
+            _finding(
+                index,
+                kind,
+                "heading color",
+                HEADING_COLOR_HEX,
+                _hex(wrong_color),
+            ),
+        )
 
     glyph_bold = _glyph_bold(item, lists)
     if glyph_bold is None:
@@ -436,14 +509,15 @@ def _check_heading(
             )
             reported_missing_glyph = True
     elif glyph_bold != HEADING_GLYPH_BOLD:
-        report.findings.append(
+        _append_once(
+            report.findings,
             _finding(
                 index,
-                text,
+                kind,
                 "heading glyph bold",
                 str(HEADING_GLYPH_BOLD),
                 str(glyph_bold),
-            )
+            ),
         )
     return reported_missing_glyph
 
@@ -479,57 +553,116 @@ def _hex(rgb: tuple[float, float, float]) -> str:
 def _check_blank_before_heading(
     report: FormatReport, parsed: list[dict[str, Any]], index: int
 ) -> None:
-    text = parsed[index]["text"]
     empty_before = 0
     cursor = index - 1
     while cursor >= 0 and parsed[cursor]["empty"]:
         empty_before += 1
         cursor -= 1
     if empty_before != 1:
-        report.findings.append(
+        _append_once(
+            report.findings,
             _finding(
                 index,
-                text,
+                "heading",
                 "empty paragraphs before heading",
                 "1",
                 str(empty_before),
-            )
+            ),
         )
 
 
-def _check_no_blank_after(
-    report: FormatReport, parsed: list[dict[str, Any]], index: int, kind: str
-) -> None:
-    if index + 1 >= len(parsed) or not parsed[index + 1]["empty"]:
+def _is_heading(item: dict[str, Any]) -> bool:
+    return (item["style"].get("namedStyleType") or "NORMAL_TEXT") == HEADING_NAMED_STYLE
+
+
+def _check_blank_runs(report: FormatReport, parsed: list[dict[str, Any]]) -> None:
+    """Validate each maximal blank run once from its neighboring paragraphs.
+
+    Allowed neighbors:
+    - exactly one blank before a heading
+    - no blank after a heading or presenter, except that structural blank
+      before the next heading
+    - no blank before body, presenter, or motion content
+    - no trailing blank after body content has started
+    """
+    body_started_at = None
+    for index, item in enumerate(parsed):
+        text = item["text"].strip()
+        if text == ATTENDANCE_LABEL or _is_heading(item):
+            body_started_at = index
+            break
+    if body_started_at is None:
         return
-    # A heading or presenter with nothing under it is followed by the blank
-    # that belongs before the next heading.
-    if _blank_then_heading(parsed, index + 1):
-        empty_before_next = 0
-        cursor = index + 1
-        while cursor < len(parsed) and parsed[cursor]["empty"]:
-            empty_before_next += 1
-            cursor += 1
-        if empty_before_next == 1:
-            return
-    report.findings.append(
-        _finding(
-            index,
-            parsed[index]["text"],
-            f"empty paragraph after {kind}",
-            "none",
-            "1",
+
+    index = 0
+    while index < len(parsed):
+        if not parsed[index]["empty"]:
+            index += 1
+            continue
+        run_start = index
+        while index < len(parsed) and parsed[index]["empty"]:
+            index += 1
+        run_length = index - run_start
+        if run_start < body_started_at:
+            continue
+        previous = parsed[run_start - 1] if run_start > 0 else None
+        following = parsed[index] if index < len(parsed) else None
+        # The next heading owns every blank run that sits in front of it,
+        # including a run that is also after the previous heading.
+        if following is not None and _is_heading(following):
+            continue
+        if previous is not None and _is_heading(previous):
+            _append_once(
+                report.findings,
+                _finding(
+                    run_start - 1,
+                    "heading",
+                    "empty paragraph after heading",
+                    "none",
+                    str(run_length),
+                ),
+            )
+            continue
+        if previous is not None and _is_presenter(previous["text"]):
+            _append_once(
+                report.findings,
+                _finding(
+                    run_start - 1,
+                    "presenter",
+                    "empty paragraph after presenter",
+                    "none",
+                    str(run_length),
+                ),
+            )
+            continue
+        if following is not None and _is_motion(following["text"]):
+            _append_once(
+                report.findings,
+                _finding(
+                    index,
+                    "motion",
+                    "empty paragraph before motion",
+                    "none",
+                    str(run_length),
+                ),
+            )
+            continue
+        if following is not None and following["text"].strip() == ATTENDANCE_LABEL:
+            continue
+        target_index = index if following is not None else run_start
+        target_kind = (
+            _paragraph_kind(following) if following is not None else "blank"
         )
-    )
-
-
-def _blank_then_heading(parsed: list[dict[str, Any]], blank_index: int) -> bool:
-    cursor = blank_index
-    while cursor < len(parsed) and parsed[cursor]["empty"]:
-        cursor += 1
-    if cursor >= len(parsed):
-        return False
-    return (parsed[cursor]["style"].get("namedStyleType") or "") == HEADING_NAMED_STYLE
+        _append_once(
+            report.findings,
+            _finding(
+                target_index,
+                target_kind,
+                "unexpected blank",
+                "none",
+                str(run_length),
+            ),
+        )
 
 
 def _check_attendance(
@@ -540,20 +673,25 @@ def _check_attendance(
 ) -> None:
     text = item["text"]
     runs = item["runs"]
+    kind = "attendance"
     _check_run_font_size(
         report,
         index,
-        text,
+        kind,
         runs,
         named_text,
         ATTENDANCE_FONT_SIZE_PT,
         "attendance font size",
     )
+    _check_run_font_family(
+        report, index, kind, runs, named_text, "attendance font family"
+    )
     if item["bullet"] is not None and ":" in text and runs:
         bold = _resolved_bold(runs[0].get("textStyle") or {}, named_text)
         if not bold:
-            report.findings.append(
-                _finding(index, text, "attendance category bold", "True", "False")
+            _append_once(
+                report.findings,
+                _finding(index, kind, "attendance category bold", "True", "False"),
             )
 
 
@@ -567,11 +705,14 @@ def _check_body_size(
     _check_run_font_size(
         report,
         index,
-        item["text"],
+        kind,
         item["runs"],
         named_text,
         BODY_FONT_SIZE_PT,
         f"{kind} font size",
+    )
+    _check_run_font_family(
+        report, index, kind, item["runs"], named_text, f"{kind} font family"
     )
 
 
@@ -581,8 +722,8 @@ def _check_motion(
     item: dict[str, Any],
     named_paragraph: dict[str, Any],
 ) -> None:
-    text = item["text"]
     style = item["style"]
+    kind = "motion"
     for field_name, expected, rule in (
         ("spaceBelow", MOTION_SPACE_BELOW_PT, "motion space after"),
         ("indentStart", MOTION_INDENT_START_PT, "motion left indent"),
@@ -595,46 +736,15 @@ def _check_motion(
             actual = 0.0
             source = "default zero"
         if actual is None:
-            report.could_not_check.append(f"{_label(index, text)}: {rule} ({source})")
+            _append_once(
+                report.could_not_check, f"{_label(index, kind)}: {rule} ({source})"
+            )
             continue
         if not _near(actual, expected):
-            report.findings.append(
-                _finding(index, text, rule, f"{expected:g}pt", f"{actual:g}pt")
+            _append_once(
+                report.findings,
+                _finding(index, kind, rule, f"{expected:g}pt", f"{actual:g}pt"),
             )
-
-
-def _previous_nonempty(parsed: list[dict[str, Any]], index: int) -> dict[str, Any] | None:
-    cursor = index - 1
-    while cursor >= 0:
-        if not parsed[cursor]["empty"]:
-            return parsed[cursor]
-        cursor -= 1
-    return None
-
-
-def _check_no_blank_before_motion(
-    report: FormatReport, parsed: list[dict[str, Any]], index: int
-) -> None:
-    if index == 0 or not parsed[index - 1]["empty"]:
-        return
-    previous = _previous_nonempty(parsed, index)
-    if previous is None:
-        return
-    previous_text = previous["text"]
-    previous_style = previous["style"].get("namedStyleType") or "NORMAL_TEXT"
-    if previous_style == HEADING_NAMED_STYLE:
-        return
-    if previous_text.strip() == ATTENDANCE_LABEL:
-        return
-    report.findings.append(
-        _finding(
-            index,
-            parsed[index]["text"],
-            "empty paragraph before motion",
-            "none",
-            "1",
-        )
-    )
 
 
 def _is_intro_paragraph(parsed: list[dict[str, Any]], index: int) -> bool:
@@ -658,18 +768,21 @@ def _check_intro(
     actual, source = _resolved_paragraph_value(
         item["style"], named_paragraph, "spaceBelow"
     )
+    kind = "body"
     if actual is None:
-        report.could_not_check.append(
-            f"{_label(index, item['text'])}: introductory space after ({source})"
+        _append_once(
+            report.could_not_check,
+            f"{_label(index, kind)}: introductory space after ({source})",
         )
         return
     if not _near(actual, INTRO_SPACE_BELOW_PT):
-        report.findings.append(
+        _append_once(
+            report.findings,
             _finding(
                 index,
-                item["text"],
+                kind,
                 "introductory space after",
                 f"{INTRO_SPACE_BELOW_PT:g}pt",
                 f"{actual:g}pt",
-            )
+            ),
         )

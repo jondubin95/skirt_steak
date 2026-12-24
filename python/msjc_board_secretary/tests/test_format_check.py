@@ -49,7 +49,10 @@ def _named_styles() -> dict:
         "styles": [
             {
                 "namedStyleType": "NORMAL_TEXT",
-                "textStyle": {"fontSize": _pt(11)},
+                "textStyle": {
+                    "fontSize": _pt(11),
+                    "weightedFontFamily": {"fontFamily": "Arial", "weight": 400},
+                },
                 "paragraphStyle": {
                     "spaceAbove": _pt(0),
                     "spaceBelow": _pt(0),
@@ -63,6 +66,7 @@ def _named_styles() -> dict:
                     "fontSize": _pt(14),
                     "bold": False,
                     "foregroundColor": GRAY,
+                    "weightedFontFamily": {"fontFamily": "Arial", "weight": 400},
                 },
                 "paragraphStyle": {
                     "spaceAbove": _pt(16),
@@ -790,6 +794,199 @@ class FormatCheckTests(unittest.TestCase):
         self.assertFalse(
             any("expected HEADING_3" in finding for finding in report.findings)
         )
+
+    def test_blank_runs_are_reported_once_with_the_measured_length(self) -> None:
+        body_then_presenter = clean_document()
+        paragraphs = _minutes_paragraphs(body_then_presenter)
+        intro_at = next(
+            i
+            for i, item in enumerate(paragraphs)
+            if "".join(
+                (element.get("textRun") or {}).get("content") or ""
+                for element in item["paragraph"].get("elements") or []
+            ).startswith("The board reviewed")
+        )
+        paragraphs.insert(intro_at + 1, _blank())
+        paragraphs.insert(intro_at + 2, _paragraph("Presented by Jordan Hale.", size=11))
+        report = _check(body_then_presenter)
+        blank_findings = [
+            finding
+            for finding in report.findings
+            if "blank" in finding or "empty paragraph" in finding
+        ]
+        self.assertEqual(len(blank_findings), 1, report.findings)
+        self.assertIn("unexpected blank", blank_findings[0])
+        self.assertIn("actual 1", blank_findings[0])
+
+        presenter_then_motion = clean_document()
+        paragraphs = _minutes_paragraphs(presenter_then_motion)
+        presenter_at = next(
+            i
+            for i, item in enumerate(paragraphs)
+            if "".join(
+                (element.get("textRun") or {}).get("content") or ""
+                for element in item["paragraph"].get("elements") or []
+            ).startswith("Presented by")
+        )
+        paragraphs.insert(presenter_at + 1, _blank())
+        report = _check(presenter_then_motion)
+        blank_findings = [
+            finding
+            for finding in report.findings
+            if "blank" in finding or "empty paragraph" in finding
+        ]
+        self.assertEqual(len(blank_findings), 1, report.findings)
+        self.assertIn("empty paragraph after presenter", blank_findings[0])
+        self.assertFalse(
+            any("empty paragraph before motion" in finding for finding in report.findings)
+        )
+
+        two_blanks_between_headings = clean_document()
+        paragraphs = _minutes_paragraphs(two_blanks_between_headings)
+        old_business_at = next(
+            i
+            for i, item in enumerate(paragraphs)
+            if "".join(
+                (element.get("textRun") or {}).get("content") or ""
+                for element in item["paragraph"].get("elements") or []
+            ).startswith("Old Business")
+        )
+        del paragraphs[old_business_at + 1]
+        paragraphs.insert(old_business_at + 1, _blank())
+        report = _check(two_blanks_between_headings)
+        blank_findings = [
+            finding
+            for finding in report.findings
+            if "blank" in finding or "empty paragraph" in finding
+        ]
+        self.assertEqual(len(blank_findings), 1, report.findings)
+        self.assertIn("empty paragraphs before heading", blank_findings[0])
+        self.assertIn("actual 2", blank_findings[0])
+
+        trailing = clean_document()
+        _minutes_paragraphs(trailing).append(_blank())
+        report = _check(trailing)
+        self.assertTrue(
+            any(
+                "unexpected blank" in finding and "actual 1" in finding
+                for finding in report.findings
+            ),
+            report.findings,
+        )
+
+        two_unexpected = clean_document()
+        paragraphs = _minutes_paragraphs(two_unexpected)
+        bullet_at = next(
+            i
+            for i, item in enumerate(paragraphs)
+            if item["paragraph"].get("bullet", {}).get("listId") == "body"
+        )
+        paragraphs.insert(bullet_at, _blank())
+        paragraphs.insert(bullet_at, _blank())
+        report = _check(two_unexpected)
+        unexpected = [
+            finding for finding in report.findings if "unexpected blank" in finding
+        ]
+        self.assertEqual(len(unexpected), 1, report.findings)
+        self.assertIn("actual 2", unexpected[0])
+
+    def test_split_runs_do_not_multiply_heading_findings(self) -> None:
+        document = clean_document()
+        heading = next(
+            item
+            for item in _minutes_paragraphs(document)
+            if (item["paragraph"].get("paragraphStyle") or {}).get("namedStyleType")
+            == "HEADING_3"
+        )
+        heading["paragraph"]["elements"] = [
+            {
+                "textRun": {
+                    "content": "Accept ",
+                    "textStyle": {
+                        "fontSize": _pt(14),
+                        "bold": True,
+                        "foregroundColor": BLACK,
+                    },
+                }
+            },
+            {
+                "textRun": {
+                    "content": "Minutes\n",
+                    "textStyle": {
+                        "fontSize": _pt(14),
+                        "bold": True,
+                        "foregroundColor": BLACK,
+                    },
+                }
+            },
+        ]
+        report = _check(document)
+        self.assertEqual(
+            sum("heading font size" in finding for finding in report.findings),
+            1,
+            report.findings,
+        )
+        self.assertEqual(
+            sum("heading bold" in finding for finding in report.findings),
+            1,
+            report.findings,
+        )
+        self.assertEqual(
+            sum("heading color" in finding for finding in report.findings),
+            1,
+            report.findings,
+        )
+
+    def test_wrong_font_family_is_a_finding(self) -> None:
+        document = clean_document()
+        heading = next(
+            item
+            for item in _minutes_paragraphs(document)
+            if (item["paragraph"].get("paragraphStyle") or {}).get("namedStyleType")
+            == "HEADING_3"
+        )
+        heading["paragraph"]["elements"][0]["textRun"]["textStyle"][
+            "weightedFontFamily"
+        ] = {"fontFamily": "Times New Roman", "weight": 400}
+        report = _check(document)
+        self.assertTrue(
+            any(
+                "heading font family" in finding and "Times New Roman" in finding
+                for finding in report.findings
+            ),
+            report.findings,
+        )
+
+        body = clean_document()
+        bullet = next(
+            item
+            for item in _minutes_paragraphs(body)
+            if item["paragraph"].get("bullet", {}).get("listId") == "body"
+        )
+        bullet["paragraph"]["elements"][0]["textRun"]["textStyle"][
+            "weightedFontFamily"
+        ] = {"fontFamily": "Times New Roman", "weight": 400}
+        report = _check(body)
+        self.assertTrue(
+            any("body font family" in finding for finding in report.findings),
+            report.findings,
+        )
+
+    def test_findings_do_not_echo_paragraph_text(self) -> None:
+        document = clean_document()
+        heading = next(
+            item
+            for item in _minutes_paragraphs(document)
+            if (item["paragraph"].get("paragraphStyle") or {}).get("namedStyleType")
+            == "HEADING_3"
+        )
+        heading["paragraph"]["elements"][0]["textRun"]["textStyle"]["fontSize"] = _pt(14)
+        report = _check(document)
+        joined = "\n".join(report.findings + report.could_not_check)
+        self.assertIn("paragraph", joined)
+        self.assertIn("(heading)", joined)
+        self.assertNotIn("Accept Minutes", joined)
+        self.assertNotIn("Jordan Hale", joined)
 
     def test_nested_minutes_tab_is_the_same_tab_the_writer_finds(self) -> None:
         child = clean_document()

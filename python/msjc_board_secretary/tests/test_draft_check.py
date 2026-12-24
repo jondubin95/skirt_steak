@@ -179,10 +179,49 @@ class DraftCheckTests(unittest.TestCase):
             "Yesterday Casey Nguyen said the hall is open.",
             "Rabbi Casey Nguyen said the hall is open.",
             "Casey Nguyen Jr. said the hall is open.",
+            "Casey Nguyen, Jr. said the hall is open.",
         ):
             warnings = _warnings({"kind": "bullet", "level": 1, "text": text})
             self.assertTrue(
                 any("Casey Nguyen" in warning for warning in warnings),
+                (text, warnings),
+            )
+
+    def test_listed_speaker_matches_a_dotted_title_or_leading_adverb(self) -> None:
+        attendance = {
+            "kind": "attendance",
+            "label": "In attendance:",
+            "groups": [
+                {"category": "Officers", "names": ["Sam Ortiz"]},
+                {"category": "Trustees", "names": ["Dr. Alex Rivera", "Jordan Hale"]},
+            ],
+        }
+        for text in (
+            "Dr. Alex Rivera said the hall is open.",
+            "Alex Rivera said the hall is open.",
+            "Recently Alex Rivera said the hall is open.",
+            "Previously Jordan Hale said the hall is open.",
+            "Currently Sam Ortiz said the hall is open.",
+        ):
+            warnings = _warnings(
+                {"kind": "bullet", "level": 1, "text": text},
+                attendance=attendance,
+            )
+            self.assertFalse(
+                any("not in the attendance list" in warning for warning in warnings),
+                (text, warnings),
+            )
+
+    def test_organization_thanks_are_not_unlisted_speakers(self) -> None:
+        for text in (
+            "The Jewish Federation thanked the board.",
+            "The Community Center thanked the board.",
+            "The Hebrew School thanked the board.",
+            "The Men's Club thanked the board.",
+        ):
+            warnings = _warnings({"kind": "bullet", "level": 1, "text": text})
+            self.assertFalse(
+                any("not in the attendance list" in warning for warning in warnings),
                 (text, warnings),
             )
 

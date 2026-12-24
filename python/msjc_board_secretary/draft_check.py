@@ -48,10 +48,15 @@ _SKELETON_PATTERNS = (
     re.compile(r"^Delivered by\s*$", re.IGNORECASE),
 )
 # Name tokens stop at a sentence period. A single capital plus a period is an
-# initial, and Jr./Sr. keep their period. A single first name is too easy to
-# confuse with ordinary words, so this check prefers to miss that case.
+# initial, and Jr./Sr. keep their period. A comma suffix such as ", Jr." stays
+# with the name. A single first name is too easy to confuse with ordinary
+# words, so this check prefers to miss that case.
 _NAME_TOKEN = r"(?:[A-Z]\.|Jr\.|Sr\.|Jr|Sr|[A-Z][A-Za-z'-]*)"
-_MULTI_WORD_NAME = re.compile(_NAME_TOKEN + r"(?:\s+" + _NAME_TOKEN + r")+")
+_NAME_SUFFIX = r"(?:,\s*(?:Jr|Sr)\.?|\s+(?:Jr|Sr)\.?)"
+_MULTI_WORD_NAME = re.compile(
+    _NAME_TOKEN + r"(?:\s+" + _NAME_TOKEN + r")+" + r"(?:" + _NAME_SUFFIX + r")?"
+)
+_DOTTED_TITLE = re.compile(r"^[A-Za-z]{2,}\.$")
 _LEADING_FILLER_OR_TITLE = frozenset(
     {
         "a",
@@ -92,6 +97,13 @@ _LEADING_FILLER_OR_TITLE = frozenset(
     }
 )
 _ORGANIZATION_TOKENS = frozenset({"board", "committee", "council"})
+_ORGANIZATION_SUFFIXES = (
+    "federation",
+    "community center",
+    "hebrew school",
+    "men's club",
+    "men\u2019s club",
+)
 _LOADED_WORD = re.compile(
     r"\b(?:" + "|".join(re.escape(word) for word in LOADED_OR_SLANG_WORDS) + r")\b",
     re.IGNORECASE,
@@ -111,7 +123,7 @@ def _document_item_strings(document: MinutesDocument) -> list[tuple[str, str]]:
     return found
 
 
-def _attendance_names(document: MinutesDocument) -> frozenset[str] | None:
+def _attendance_aliases(document: MinutesDocument) -> frozenset[str] | None:
     names: list[str] = []
     saw_attendance = False
     for item in document.items:
@@ -123,23 +135,66 @@ def _attendance_names(document: MinutesDocument) -> frozenset[str] | None:
             names.extend(group.names)
     if not saw_attendance:
         return None
-    return frozenset(_normalize_name(name) for name in names)
+    aliases: set[str] = set()
+    for name in names:
+        aliases.update(_aliases_for_attendance_name(name))
+    return frozenset(aliases)
+
+
+def _aliases_for_attendance_name(name: str) -> set[str]:
+    aliases = {_normalize_name(name)}
+    tokens = name.split()
+    while tokens and _DOTTED_TITLE.match(tokens[0]):
+        tokens = tokens[1:]
+        if len(tokens) >= 2:
+            aliases.add(_normalize_name(" ".join(tokens)))
+    return aliases
 
 
 def _token_key(token: str) -> str:
     return token.rstrip(".").casefold()
 
 
+def _name_tokens(name: str) -> list[str]:
+    return [token for token in name.replace(",", " ").split() if token]
+
+
+def _is_organization_name(name: str) -> bool:
+    tokens = _name_tokens(name)
+    if any(_token_key(token) in _ORGANIZATION_TOKENS for token in tokens):
+        return True
+    normalized = _normalize_name(" ".join(tokens))
+    return any(
+        normalized == suffix or normalized.endswith(" " + suffix)
+        for suffix in _ORGANIZATION_SUFFIXES
+    )
+
+
+def _candidate_is_listed(candidate: str, aliases: frozenset[str]) -> bool:
+    tokens = _name_tokens(candidate)
+    if len(tokens) < 2:
+        return _normalize_name(candidate) in aliases
+    for start in range(0, len(tokens) - 1):
+        suffix = _normalize_name(" ".join(tokens[start:]))
+        if suffix in aliases:
+            return True
+    return False
+
+
 def _speaker_name(raw: str) -> str | None:
-    """Drop leading titles and filler. Skip committee and board names."""
+    """Drop leading titles and filler. Skip committee and organization names."""
     tokens = raw.split()
-    while tokens and _token_key(tokens[0]) in _LEADING_FILLER_OR_TITLE:
+    while tokens and (
+        _token_key(tokens[0]) in _LEADING_FILLER_OR_TITLE
+        or _DOTTED_TITLE.match(tokens[0])
+    ):
         tokens = tokens[1:]
     if len(tokens) < 2:
         return None
-    if any(_token_key(token) in _ORGANIZATION_TOKENS for token in tokens):
+    name = " ".join(tokens)
+    if _is_organization_name(name) or _is_organization_name(raw):
         return None
-    return " ".join(tokens)
+    return name
 
 
 def _skeleton_warnings(document: MinutesDocument) -> list[str]:
@@ -166,7 +221,7 @@ def _motion_outcome_warnings(document: MinutesDocument) -> list[str]:
 
 
 def _unlisted_speaker_warnings(document: MinutesDocument) -> list[str]:
-    attendance = _attendance_names(document)
+    attendance = _attendance_aliases(document)
     if attendance is None:
         return []
     warnings: list[str] = []
@@ -174,13 +229,15 @@ def _unlisted_speaker_warnings(document: MinutesDocument) -> list[str]:
     for location, text in discussion_texts(document):
         for match in _MULTI_WORD_NAME.finditer(text):
             raw = match.group(0)
-            if _normalize_name(raw) in attendance:
+            if _candidate_is_listed(raw, attendance):
                 continue
             name = _speaker_name(raw)
             if name is None:
                 continue
+            if _candidate_is_listed(name, attendance):
+                continue
             key = _normalize_name(name)
-            if key in attendance or key in seen:
+            if key in seen:
                 continue
             if not (
                 _speaking_credit(name, text) or _speaking_credit(raw, text)

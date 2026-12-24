@@ -35,11 +35,12 @@ INTRO_SPACE_BELOW_PT = 12.0
 
 FONT_SIZE_TOLERANCE_PT = 0.05
 COLOR_TOLERANCE = 0.01
+FONT_FAMILY = "Arial"
 
 HEADING_TEXT_STYLE: dict[str, Any] = {
     "bold": HEADING_BOLD,
     "fontSize": {"magnitude": HEADING_FONT_SIZE_PT, "unit": "PT"},
-    "weightedFontFamily": {"fontFamily": "Arial", "weight": 400},
+    "weightedFontFamily": {"fontFamily": FONT_FAMILY, "weight": 400},
     "foregroundColor": {"color": {"rgbColor": dict(HEADING_COLOR_RGB)}},
 }
 HEADING_TEXT_FIELDS = "bold,fontSize,weightedFontFamily,foregroundColor"
@@ -53,7 +54,7 @@ HEADING_PARAGRAPH_FIELDS = "namedStyleType,spaceAbove,spaceBelow,indentEnd"
 
 BODY_TEXT_STYLE: dict[str, Any] = {
     "fontSize": {"magnitude": BODY_FONT_SIZE_PT, "unit": "PT"},
-    "weightedFontFamily": {"fontFamily": "Arial", "weight": 400},
+    "weightedFontFamily": {"fontFamily": FONT_FAMILY, "weight": 400},
 }
 BODY_TEXT_FIELDS = "fontSize,weightedFontFamily"
 

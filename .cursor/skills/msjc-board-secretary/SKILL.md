@@ -59,7 +59,7 @@ A wording fix is one exact phrase that already appears once on the Minutes tab. 
 
 If the user has edited the Minutes tab by hand, those edits are the current text. A structural rewrite must re-read that live tab into the JSON first. Do not write an older JSON back over those edits.
 
-After a find-and-replace in the doc, check that the replaced text kept the surrounding bold, italic, and underline formatting. The writer prints the format check after `--replace`. That check does not cover italic, underline, or motion bold; check those yourself. If the Minutes tab was edited by hand or by another tool, run `--check-format` afterward.
+After a find-and-replace in the doc, check that the replaced text kept the surrounding bold, italic, and underline formatting. The writer prints the format check after `--replace`. That check does not cover italic, underline, or motion bold; check those yourself. Findings name the paragraph number and kind, not the minutes text. If the Minutes tab was edited by hand or by another tool, run `--check-format` afterward.
 
 ### Executive session
 
