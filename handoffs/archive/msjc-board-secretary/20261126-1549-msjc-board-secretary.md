@@ -1,6 +1,6 @@
 ---
 thread: msjc-board-secretary
-status: active
+status: done
 created: 2026-11-26T15:49Z
 pull_request: 28
 supersedes: handoffs/archive/msjc-board-secretary/20261126-1422-msjc-board-secretary.md

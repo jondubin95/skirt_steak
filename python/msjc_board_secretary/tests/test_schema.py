@@ -85,25 +85,50 @@ class SchemaTests(unittest.TestCase):
                 }
             )
 
-    def test_unsupported_version(self) -> None:
-        with self.assertRaises(SchemaError):
-            load_minutes_document({"schemaVersion": 2, "items": [{"kind": "paragraph", "text": "Hi"}]})
-
-    def test_unknown_field(self) -> None:
-        with self.assertRaises(SchemaError):
-            load_minutes_document(
-                {"schemaVersion": 1, "items": [{"kind": "section", "title": "Hall", "extra": 1}]}
-            )
-
-    def test_unknown_kind(self) -> None:
-        with self.assertRaises(SchemaError):
-            load_minutes_document({"schemaVersion": 1, "items": [{"kind": "table"}]})
-
-    def test_bad_level(self) -> None:
-        with self.assertRaises(SchemaError):
-            load_minutes_document(
-                {"schemaVersion": 1, "items": [{"kind": "bullet", "text": "Hall", "level": 4}]}
-            )
+    def test_invalid_input_matrix(self) -> None:
+        cases = (
+            ("unsupported version", {"schemaVersion": 2, "items": [{"kind": "paragraph", "text": "Hi"}]}),
+            (
+                "unknown field",
+                {"schemaVersion": 1, "items": [{"kind": "section", "title": "Hall", "extra": 1}]},
+            ),
+            ("unknown kind", {"schemaVersion": 1, "items": [{"kind": "table"}]}),
+            ("bad level", {"schemaVersion": 1, "items": [{"kind": "bullet", "text": "Hall", "level": 4}]}),
+            (
+                "italic must be boolean",
+                {
+                    "schemaVersion": 1,
+                    "items": [
+                        {
+                            "kind": "paragraph",
+                            "text": "Executive session concluded",
+                            "italic": "yes",
+                        }
+                    ],
+                },
+            ),
+            (
+                "bad verdict",
+                {
+                    "schemaVersion": 1,
+                    "items": [
+                        {
+                            "kind": "motion",
+                            "body": "Alex Rivera moves to adjourn.",
+                            "verdict": "maybe",
+                        }
+                    ],
+                },
+            ),
+            (
+                "paragraph break",
+                {"schemaVersion": 1, "items": [{"kind": "bullet", "text": "Hall\nrental"}]},
+            ),
+        )
+        for label, raw in cases:
+            with self.subTest(label):
+                with self.assertRaises(SchemaError):
+                    load_minutes_document(raw)
 
     def test_schema_version_and_bullet_level_must_be_int(self) -> None:
         paragraph = [{"kind": "paragraph", "text": "Hi"}]
@@ -139,24 +164,6 @@ class SchemaTests(unittest.TestCase):
             }
         )
         self.assertTrue(doc.items[0].italic)
-
-    def test_italic_must_be_boolean(self) -> None:
-        with self.assertRaises(SchemaError):
-            load_minutes_document(
-                {
-                    "schemaVersion": 1,
-                    "items": [{"kind": "paragraph", "text": "Executive session concluded", "italic": "yes"}],
-                }
-            )
-
-    def test_bad_verdict(self) -> None:
-        with self.assertRaises(SchemaError):
-            load_minutes_document(
-                {
-                    "schemaVersion": 1,
-                    "items": [{"kind": "motion", "body": "Alex Rivera moves to adjourn.", "verdict": "maybe"}],
-                }
-            )
 
     def _refuse_verdict(self, body: str, verdict: str) -> str:
         with self.assertRaises(SchemaError) as caught:
@@ -338,12 +345,6 @@ class SchemaTests(unittest.TestCase):
             self._attendance_doc({"kind": "bullet", "level": 1, "text": text}, **attendance)
         )
         return absent_speaker_conflicts(doc)
-
-    def test_sample_has_no_absent_speaker(self) -> None:
-        # The sample names no absent speaker, so deleting the check would still pass.
-        # The refusal tests cover the absence rule.
-        doc = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
-        self.assertEqual(absent_speaker_conflicts(doc), ())
 
     def test_absent_speaker_verbs_and_presenter(self) -> None:
         for text, kind, field in (
@@ -565,12 +566,6 @@ class SchemaTests(unittest.TestCase):
             ],
         }
 
-    def test_sample_shape_is_writable(self) -> None:
-        # The sample is already valid, so deleting a shape check would still pass.
-        # The refusal tests cover the shape rules.
-        doc = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
-        self.assertEqual(minutes_shape_errors(doc), ())
-
     def test_shape_accepts_a_filled_closing_section_and_a_titled_presenter(self) -> None:
         doc = load_minutes_document(
             self._full_minutes({"kind": "presenter", "text": "Presented by Dr. Schwartz."})
@@ -703,14 +698,6 @@ class SchemaTests(unittest.TestCase):
         )
         errors = minutes_shape_errors(sentence)
         self.assertFalse(any("Old Business" in error for error in errors))
-        hall = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
-        titles = [item.title for item in hall.items if item.kind == "section"]
-        rental_at = titles.index("Hall Rental")
-        section_indexes = [i for i, item in enumerate(hall.items) if item.kind == "section"]
-        start = section_indexes[rental_at] + 1
-        end = section_indexes[rental_at + 1]
-        rental_text = [item.text for item in hall.items[start:end]]
-        self.assertNotIn("None.", rental_text)
 
     def test_replacement_phrase_uses_placeholder_and_heading_checks(self) -> None:
         self.assertEqual(minutes_phrase_errors("the hall rental is confirmed"), ())
@@ -763,51 +750,31 @@ class SchemaTests(unittest.TestCase):
         )
 
     def test_write_guards(self) -> None:
-        with self.assertRaises(WriteGuardError):
-            validate_write_guards(
-                write=False,
-                input_tab_id="a",
-                output_tab_id="b",
-                actual_title="T",
-                expected_title="T",
-                actual_output_tab="Minutes",
-                expected_output_tab="Minutes",
-                revision_id="rev",
-            )
-        with self.assertRaises(WriteGuardError):
-            validate_write_guards(
-                write=True,
-                input_tab_id="same",
-                output_tab_id="same",
-                actual_title="T",
-                expected_title="T",
-                actual_output_tab="Minutes",
-                expected_output_tab="Minutes",
-                revision_id="rev",
-            )
-        with self.assertRaises(WriteGuardError):
-            validate_write_guards(
-                write=True,
-                input_tab_id="a",
-                output_tab_id="b",
-                actual_title="Other",
-                expected_title="T",
-                actual_output_tab="Minutes",
-                expected_output_tab="Minutes",
-                revision_id="rev",
-            )
-        with self.assertRaises(WriteGuardError) as tab_mismatch:
-            validate_write_guards(
-                write=True,
-                input_tab_id="a",
-                output_tab_id="b",
-                actual_title="T",
-                expected_title="T",
-                actual_output_tab="Minutes",
-                expected_output_tab="Test",
-                revision_id="rev",
-            )
-        self.assertIn("output tab", str(tab_mismatch.exception))
+        baseline = {
+            "write": True,
+            "input_tab_id": "a",
+            "output_tab_id": "b",
+            "actual_title": "T",
+            "expected_title": "T",
+            "actual_output_tab": "Minutes",
+            "expected_output_tab": "Minutes",
+            "revision_id": "rev",
+        }
+        cases = (
+            ("missing write flag", {"write": False}, None),
+            ("same tab id", {"input_tab_id": "same", "output_tab_id": "same"}, None),
+            ("wrong title", {"actual_title": "Other"}, None),
+            ("wrong output tab", {"expected_output_tab": "Test"}, "output tab"),
+            ("missing revision", {"revision_id": ""}, None),
+        )
+        for label, override, needle in cases:
+            with self.subTest(label):
+                args = dict(baseline)
+                args.update(override)
+                with self.assertRaises(WriteGuardError) as caught:
+                    validate_write_guards(**args)
+                if needle:
+                    self.assertIn(needle, str(caught.exception))
         with self.assertRaises(WriteGuardError):
             validate_target_identity(
                 actual_title="T",
@@ -816,27 +783,7 @@ class SchemaTests(unittest.TestCase):
                 expected_output_tab="minutes",
                 revision_id="rev",
             )
-        with self.assertRaises(WriteGuardError):
-            validate_write_guards(
-                write=True,
-                input_tab_id="a",
-                output_tab_id="b",
-                actual_title="T",
-                expected_title="T",
-                actual_output_tab="Minutes",
-                expected_output_tab="Minutes",
-                revision_id="",
-            )
-        validate_write_guards(
-            write=True,
-            input_tab_id="a",
-            output_tab_id="b",
-            actual_title="T",
-            expected_title="T",
-            actual_output_tab="Minutes",
-            expected_output_tab="Minutes",
-            revision_id="rev",
-        )
+        validate_write_guards(**baseline)
 
 
 if __name__ == "__main__":

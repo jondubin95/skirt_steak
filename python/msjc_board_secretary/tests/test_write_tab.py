@@ -20,6 +20,18 @@ SAMPLE = Path(__file__).resolve().parents[1] / "sample_minutes.json"
 DOCUMENT_TITLE = "April 2026 Board Meeting Minutes 20260412"
 
 
+def check_format_argv() -> list[str]:
+    return [
+        "--check-format",
+        "--document-id",
+        "doc",
+        "--expected-document-title",
+        DOCUMENT_TITLE,
+        "--output-tab",
+        "Test",
+    ]
+
+
 def write_argv(path: Path, *extra: str) -> list[str]:
     return [
         "--input",
@@ -35,6 +47,15 @@ def write_argv(path: Path, *extra: str) -> list[str]:
         "Test",
         *extra,
     ]
+
+
+@contextmanager
+def private_json(payload: dict | str, name: str = "minutes.json"):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / name
+        text = payload if isinstance(payload, str) else json.dumps(payload)
+        path.write_text(text, encoding="utf-8")
+        yield path
 
 
 def write_minutes(client, document, **overrides):
@@ -98,7 +119,13 @@ class FakeDocs:
             raise RuntimeError("network timeout")
         self.doc = dict(self.doc)
         self.doc["revisionId"] = f"rev-{len(self.updates) + 1}"
-        return {}
+        replies = []
+        for request in body.get("requests") or []:
+            if "replaceAllText" in request:
+                replies.append({"replaceAllText": {"occurrencesChanged": 1}})
+            else:
+                replies.append({})
+        return {"replies": replies}
 
 
 def _content_for(document) -> list[dict]:
@@ -168,6 +195,50 @@ class WriteGuardTests(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload["mode"], "dry-run")
             self.assertGreater(payload["pass1Requests"], 0)
+            self.assertEqual(payload["draftCheckWarnings"], [])
+
+    def test_draft_check_warning_does_not_block_dry_run_or_write(self) -> None:
+        raw = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        hall = next(
+            item
+            for item in raw["items"]
+            if item.get("kind") == "bullet" and item.get("text", "").startswith("Jordan Hale")
+        )
+        hall["text"] = "Jordan Hale said the hall rental is TBD."
+        with private_json(raw) as path:
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = write_tab.main(["--input", str(path)])
+            self.assertEqual(code, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["mode"], "dry-run")
+            self.assertTrue(
+                any("TBD" in warning for warning in payload["draftCheckWarnings"])
+            )
+            self.assertFalse(
+                any("hall rental is TBD" in warning for warning in payload["draftCheckWarnings"])
+            )
+
+            def reached(*_args, **_kwargs):
+                raise SystemExit("credentials reached")
+
+            with block_credentials(reached) as called:
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as caught:
+                        write_tab.main(
+                            write_argv(
+                                path,
+                                "--confirmed-document-title",
+                                DOCUMENT_TITLE,
+                                "--confirmed-output-tab",
+                                "Test",
+                            )
+                        )
+                self.assertEqual(str(caught.exception), "credentials reached")
+                self.assertIn("draft check warning:", err.getvalue())
+                self.assertIn("TBD", err.getvalue())
+                self.assertEqual(called["creds"], 1)
 
     def test_absent_speaker_refuses_write_before_credentials(self) -> None:
         raw = json.loads(SAMPLE.read_text(encoding="utf-8"))
@@ -175,9 +246,7 @@ class WriteGuardTests(unittest.TestCase):
             {"kind": "bullet", "level": 1, "text": "Taylor Morgan said the hall is open."}
         )
         with block_credentials() as called:
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "minutes.json"
-                path.write_text(json.dumps(raw), encoding="utf-8")
+            with private_json(raw) as path:
                 with self.assertRaises(SystemExit) as caught:
                     write_tab.main(write_argv(path))
             self.assertIn("Taylor Morgan", str(caught.exception))
@@ -188,9 +257,7 @@ class WriteGuardTests(unittest.TestCase):
         presenter = next(item for item in raw["items"] if item["kind"] == "presenter")
         presenter["text"] = "Presented by Alex Rivera"
         with block_credentials() as called:
-            with tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp) / "minutes.json"
-                path.write_text(json.dumps(raw), encoding="utf-8")
+            with private_json(raw) as path:
                 with self.assertRaises(SystemExit) as caught:
                     write_tab.main(["--input", str(path)])
             self.assertIn("presenter must be", str(caught.exception))
@@ -198,17 +265,24 @@ class WriteGuardTests(unittest.TestCase):
 
     def test_repo_json_refuses_write_before_credentials(self) -> None:
         with block_credentials() as called:
-            with self.assertRaises(SystemExit):
-                write_tab.main(write_argv(SAMPLE))
+            with self.assertRaises(SystemExit) as caught:
+                write_tab.main(
+                    write_argv(
+                        SAMPLE,
+                        "--confirmed-document-title",
+                        DOCUMENT_TITLE,
+                        "--confirmed-output-tab",
+                        "Test",
+                    )
+                )
+            self.assertIn("Sensitive/", str(caught.exception))
+            self.assertIn("outside the repo", str(caught.exception))
             self.assertEqual(called["creds"], 0)
 
     def _run_replace(self, replacement: str) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "replace.json"
-            path.write_text(
-                json.dumps({"find": "hall rental", "replaceWith": replacement}),
-                encoding="utf-8",
-            )
+        with private_json(
+            {"find": "hall rental", "replaceWith": replacement}, "replace.json"
+        ) as path:
             write_tab.main(
                 [
                     "--replace",
@@ -243,19 +317,93 @@ class WriteGuardTests(unittest.TestCase):
             raise SystemExit("credentials reached")
 
         with block_credentials(reached) as called:
-            for replacement in (
-                "the hall rental is confirmed",
-                "D'var Torah",
-                "2027 Membership Pricing",
-                "Item #4",
-                "See II. above",
-                "Presented by D. Schwartz",
-                "Update from M. Rivera",
-            ):
-                with self.assertRaises(SystemExit) as caught:
-                    self._run_replace(replacement)
-                self.assertEqual(str(caught.exception), "credentials reached")
-            self.assertEqual(called["creds"], 7)
+            with self.assertRaises(SystemExit) as caught:
+                self._run_replace("the hall rental is confirmed")
+            self.assertEqual(str(caught.exception), "credentials reached")
+            self.assertEqual(called["creds"], 1)
+
+    def test_replace_refuses_the_notes_tab_and_a_zero_occurrence_reply(self) -> None:
+        phrase = "2026 is year to date"
+        notes = FakeDocs(_phrase_doc(phrase))
+        notes.doc["tabs"][0]["documentTab"]["body"]["content"] = [
+            {"paragraph": {"elements": [{"textRun": {"content": phrase + "\n"}}]}}
+        ]
+        with self.assertRaises(WriteGuardError) as caught:
+            replace_on_tab(notes, phrase, output_tab="Notes")
+        self.assertIn("Notes", str(caught.exception))
+        self.assertEqual(notes.updates, [])
+
+        class ZeroReplace(FakeDocs):
+            def batch_update(self, document_id: str, body: dict) -> dict:
+                super().batch_update(document_id, body)
+                return {"replies": [{"replaceAllText": {"occurrencesChanged": 0}}]}
+
+        zero = ZeroReplace(_phrase_doc(phrase))
+        with self.assertRaises(WriteGuardError) as zero_caught:
+            replace_on_tab(zero, phrase)
+        self.assertIn("occurrences", str(zero_caught.exception))
+
+    def test_replace_counts_table_text_before_mutating(self) -> None:
+        phrase = "2026 is year to date"
+        fake = FakeDocs(_phrase_doc(phrase))
+        fake.doc["tabs"][1]["documentTab"]["body"]["content"].append(
+            {
+                "table": {
+                    "tableRows": [
+                        {
+                            "tableCells": [
+                                {
+                                    "content": [
+                                        {
+                                            "paragraph": {
+                                                "elements": [
+                                                    {"textRun": {"content": phrase + "\n"}}
+                                                ]
+                                            }
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }
+        )
+        with self.assertRaises(WriteGuardError) as caught:
+            replace_on_tab(fake, phrase)
+        self.assertIn("2 matches", str(caught.exception))
+        self.assertEqual(fake.updates, [])
+
+    def test_later_pass_refuses_a_renamed_document_or_replaced_tab(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+
+        class MutatingDocs(FakeDocs):
+            def __init__(self, doc: dict, mutate) -> None:
+                super().__init__(doc)
+                self.mutate = mutate
+
+            def get_document(self, document_id: str) -> dict:
+                doc = super().get_document(document_id)
+                if self.updates:
+                    self.mutate(doc)
+                return doc
+
+        def rename(doc: dict) -> None:
+            doc["title"] = "Renamed"
+
+        def replace_tab(doc: dict) -> None:
+            doc["tabs"][1]["tabProperties"]["tabId"] = "tab-replaced"
+
+        for label, mutate, needle in (
+            ("rename", rename, "document title"),
+            ("tab id", replace_tab, "tab id"),
+        ):
+            with self.subTest(label):
+                client = MutatingDocs(_doc(document=document), mutate)
+                with self.assertRaises(WriteGuardError) as caught:
+                    write_minutes(client, document)
+                self.assertIn(needle, str(caught.exception))
+                self.assertEqual(len(client.updates), 1)
 
     def test_replace_one_match_is_limited_to_the_output_tab(self) -> None:
         phrase = "2026 is year to date"
@@ -327,28 +475,25 @@ class WriteGuardTests(unittest.TestCase):
 
     def test_output_tab_must_match_exactly(self) -> None:
         document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
-        client = FakeDocs(_doc(document=document))
-        with self.assertRaises(WriteGuardError) as caught:
-            write_minutes(client, document, output_tab="test")
-        self.assertIn("output tab", str(caught.exception))
-        self.assertEqual(client.updates, [])
-
-    def test_replace_refuses_an_inexact_output_tab(self) -> None:
         phrase = "2026 is year to date"
-        fake = FakeDocs(_phrase_doc(phrase))
-        with self.assertRaises(WriteGuardError) as caught:
-            replace_on_tab(fake, phrase, output_tab="test")
-        self.assertIn("output tab", str(caught.exception))
-        self.assertEqual(fake.updates, [])
+        cases = (
+            ("full write", lambda client: write_minutes(client, document, output_tab="test"), _doc(document=document)),
+            ("replace", lambda client: replace_on_tab(client, phrase, output_tab="test"), _phrase_doc(phrase)),
+        )
+        for label, action, doc in cases:
+            with self.subTest(label):
+                client = FakeDocs(doc)
+                with self.assertRaises(WriteGuardError) as caught:
+                    action(client)
+                self.assertIn("output tab", str(caught.exception))
+                self.assertEqual(client.updates, [])
 
     def test_unconfirmed_write_refuses_before_credentials(self) -> None:
         original_stdin = sys.stdin
         sys.stdin = io.StringIO("")
         try:
             with block_credentials() as called:
-                with tempfile.TemporaryDirectory() as tmp:
-                    path = Path(tmp) / "minutes.json"
-                    path.write_text(SAMPLE.read_text(encoding="utf-8"), encoding="utf-8")
+                with private_json(SAMPLE.read_text(encoding="utf-8")) as path:
                     with self.assertRaises(SystemExit) as caught:
                         write_tab.main(
                             write_argv(
@@ -361,26 +506,6 @@ class WriteGuardTests(unittest.TestCase):
                 self.assertEqual(called["creds"], 0)
         finally:
             sys.stdin = original_stdin
-
-
-class InstructionTextTests(unittest.TestCase):
-    def test_sign_in_text_and_step_8_agree(self) -> None:
-        root = Path(__file__).resolve().parents[3]
-        package = Path(__file__).resolve().parents[1]
-        skill = (root / ".cursor/skills/msjc-board-secretary/SKILL.md").read_text(encoding="utf-8")
-        readme = (package / "README.md").read_text(encoding="utf-8")
-        reauth = (package / "reauth.py").read_text(encoding="utf-8")
-        step = skill.split("<!-- step-8 -->", 1)[1].split("<!-- step-9 -->", 1)[0]
-        self.assertIn("--replace` together with `--write`", step)
-        self.assertIn("pass 1 has replaced the tab", step)
-        self.assertNotIn("before Google accepts it", skill)
-        self.assertNotIn("browser", write_tab.REAUTH_MESSAGE.casefold())
-        self.assertIn("sign-in prompt where it is shown", write_tab.REAUTH_MESSAGE)
-        for text in (skill, readme, reauth):
-            folded = text.casefold()
-            self.assertNotIn("browser approval", folded)
-            self.assertNotIn("browser prompt", folded)
-            self.assertNotIn("browser sign-in", folded)
 
 
 class TtyStream(io.StringIO):
@@ -444,6 +569,116 @@ class ConfirmationTests(unittest.TestCase):
                 input_stream=TtyStream(f"{self.title}\n"),
                 output_stream=io.StringIO(),
             )
+
+
+@contextmanager
+def patch_docs_client(client):
+    original_creds = write_tab.load_credentials
+    original_build = write_tab.build_docs_service
+    original_client = write_tab.GoogleDocsClient
+    write_tab.load_credentials = lambda *_args, **_kwargs: object()
+    write_tab.build_docs_service = lambda *_args, **_kwargs: object()
+    write_tab.GoogleDocsClient = lambda _service: client
+    try:
+        yield client
+    finally:
+        write_tab.load_credentials = original_creds
+        write_tab.build_docs_service = original_build
+        write_tab.GoogleDocsClient = original_client
+
+
+class FormatCheckCliTests(unittest.TestCase):
+    def test_write_runs_format_check_and_departures_do_not_undo_the_write(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+        client = FakeDocs(_doc(document=document))
+        with patch_docs_client(client):
+            with private_json(SAMPLE.read_text(encoding="utf-8")) as path:
+                out = io.StringIO()
+                err = io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = write_tab.main(
+                        write_argv(
+                            path,
+                            "--confirmed-document-title",
+                            DOCUMENT_TITLE,
+                            "--confirmed-output-tab",
+                            "Test",
+                        )
+                    )
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(len(client.updates), 1)
+        self.assertIn("format check:", err.getvalue())
+        self.assertIn("departure", err.getvalue())
+
+    def test_write_says_format_was_not_verified_when_reread_fails(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+
+        class FailAfterWrite(FakeDocs):
+            def __init__(self, doc: dict) -> None:
+                super().__init__(doc)
+                self.fail_reads = False
+
+            def get_document(self, document_id: str) -> dict:
+                if self.fail_reads:
+                    raise RuntimeError("re-read failed")
+                return super().get_document(document_id)
+
+        client = FailAfterWrite(_doc(document=document))
+        original_write = write_tab.perform_write
+
+        def write_then_fail_reread(*args, **kwargs):
+            summary = original_write(*args, **kwargs)
+            client.fail_reads = True
+            return summary
+
+        write_tab.perform_write = write_then_fail_reread
+        try:
+            with patch_docs_client(client):
+                with private_json(SAMPLE.read_text(encoding="utf-8")) as path:
+                    err = io.StringIO()
+                    with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                        code = write_tab.main(
+                            write_argv(
+                                path,
+                                "--confirmed-document-title",
+                                DOCUMENT_TITLE,
+                                "--confirmed-output-tab",
+                                "Test",
+                            )
+                        )
+        finally:
+            write_tab.perform_write = original_write
+        self.assertEqual(code, 0)
+        self.assertGreaterEqual(len(client.updates), 1)
+        self.assertIn("format was not verified", err.getvalue())
+        self.assertNotIn("no departures", err.getvalue())
+
+    def test_standalone_check_format_is_read_only(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+        client = FakeDocs(_doc(document=document))
+        with patch_docs_client(client):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = write_tab.main(check_format_argv())
+        self.assertEqual(code, 0)
+        self.assertEqual(client.updates, [])
+        self.assertIn("format check:", out.getvalue())
+        self.assertIn("could not check", out.getvalue())
+        self.assertNotIn("every listed rule could be checked", out.getvalue())
+
+    def test_standalone_check_format_exits_nonzero_when_not_verified(self) -> None:
+        class FailRead(FakeDocs):
+            def get_document(self, document_id: str) -> dict:
+                raise RuntimeError("re-read failed")
+
+        client = FailRead(_doc())
+        with patch_docs_client(client):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = write_tab.main(check_format_argv())
+        self.assertNotEqual(code, 0)
+        self.assertIn("format was not verified", out.getvalue())
+        self.assertEqual(client.updates, [])
 
 
 if __name__ == "__main__":

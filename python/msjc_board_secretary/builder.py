@@ -8,22 +8,25 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .format_spec import (
+    ATTENDANCE_FONT_SIZE_PT,
+    ATTENDANCE_LABEL,
+    BODY_TEXT_FIELDS,
+    BODY_TEXT_STYLE,
+    DATE_TEXT_FIELDS,
+    DATE_TEXT_STYLE,
+    HEADING_NAMED_STYLE,
+    HEADING_PARAGRAPH_FIELDS,
+    HEADING_PARAGRAPH_STYLE,
+    HEADING_TEXT_FIELDS,
+    HEADING_TEXT_STYLE,
+    INTRO_PARAGRAPH_FIELDS,
+    INTRO_PARAGRAPH_STYLE,
+    MOTION_PARAGRAPH_FIELDS,
+    MOTION_PARAGRAPH_STYLE,
+)
 from .schema import MinutesDocument, MinutesItem, is_empty_section_paragraph
 
-HEADING_TEXT_STYLE = {
-    "bold": True,
-    "fontSize": {"magnitude": 13, "unit": "PT"},
-    "weightedFontFamily": {"fontFamily": "Arial", "weight": 400},
-    "foregroundColor": {"color": {"rgbColor": {"red": 0, "green": 0, "blue": 0}}},
-}
-HEADING_TEXT_FIELDS = "bold,fontSize,weightedFontFamily,foregroundColor"
-BODY_TEXT_STYLE = {"weightedFontFamily": {"fontFamily": "Arial", "weight": 400}}
-BODY_TEXT_FIELDS = "weightedFontFamily"
-MOTION_PARAGRAPH_STYLE = {
-    "namedStyleType": "NORMAL_TEXT",
-    "spaceBelow": {"magnitude": 12, "unit": "PT"},
-    "indentEnd": {"magnitude": 30, "unit": "PT"},
-}
 VERDICT_TEXT = {"passes": "Motion Passes.", "fails": "Motion Fails."}
 
 
@@ -86,7 +89,7 @@ def _masthead_paragraphs(item: MinutesItem) -> list[Paragraph]:
 
 
 def _attendance_paragraphs(item: MinutesItem) -> list[Paragraph]:
-    out = [para("date", item.label or "In attendance:")]
+    out = [para("date", item.label or ATTENDANCE_LABEL)]
     if item.groups:
         for group in item.groups:
             label = f"{group.category}: "
@@ -97,14 +100,21 @@ def _attendance_paragraphs(item: MinutesItem) -> list[Paragraph]:
                     "bullet",
                     text,
                     spans=[
-                        Span(0, docs_len(label), bold=True, size=12),
-                        Span(docs_len(label), docs_len(text), size=12),
+                        Span(0, docs_len(label), bold=True, size=ATTENDANCE_FONT_SIZE_PT),
+                        Span(docs_len(label), docs_len(text), size=ATTENDANCE_FONT_SIZE_PT),
                     ],
                 )
             )
         return out
     if item.names:
-        out.append(para("bullet", ", ".join(item.names)))
+        names = ", ".join(item.names)
+        out.append(
+            para(
+                "bullet",
+                names,
+                spans=[Span(0, docs_len(names), size=ATTENDANCE_FONT_SIZE_PT)],
+            )
+        )
     return out
 
 
@@ -195,7 +205,12 @@ def requests_for_replace(
                 }
             }
         )
-    reqs.append({"insertText": {"location": {"tabId": tab_id, "index": origin}, "text": text}})
+    # Docs keeps a terminal newline. Insert without the composed final newline
+    # so that retained newline finishes the last planned paragraph.
+    insert_text = text[:-1] if text.endswith("\n") else text
+    reqs.append(
+        {"insertText": {"location": {"tabId": tab_id, "index": origin}, "text": insert_text}}
+    )
     for item in meta:
         start = origin + item["start"]
         end = origin + item["end"]
@@ -204,12 +219,8 @@ def requests_for_replace(
                 {
                     "updateParagraphStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end},
-                        "paragraphStyle": {
-                            "namedStyleType": "HEADING_3",
-                            "spaceAbove": {"magnitude": 0, "unit": "PT"},
-                            "spaceBelow": {"magnitude": 0, "unit": "PT"},
-                        },
-                        "fields": "namedStyleType,spaceAbove,spaceBelow",
+                        "paragraphStyle": HEADING_PARAGRAPH_STYLE,
+                        "fields": HEADING_PARAGRAPH_FIELDS,
                     }
                 }
             )
@@ -219,7 +230,7 @@ def requests_for_replace(
                     "updateParagraphStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end},
                         "paragraphStyle": MOTION_PARAGRAPH_STYLE,
-                        "fields": "namedStyleType,spaceBelow,indentEnd",
+                        "fields": MOTION_PARAGRAPH_FIELDS,
                     }
                 }
             )
@@ -238,11 +249,8 @@ def requests_for_replace(
                 {
                     "updateParagraphStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end},
-                        "paragraphStyle": {
-                            "namedStyleType": "NORMAL_TEXT",
-                            "spaceBelow": {"magnitude": 12, "unit": "PT"},
-                        },
-                        "fields": "namedStyleType,spaceBelow",
+                        "paragraphStyle": INTRO_PARAGRAPH_STYLE,
+                        "fields": INTRO_PARAGRAPH_FIELDS,
                     }
                 }
             )
@@ -301,12 +309,12 @@ def requests_for_replace(
                 {
                     "updateTextStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end - 1},
-                        "textStyle": {"fontSize": {"magnitude": 12, "unit": "PT"}},
-                        "fields": "fontSize",
+                        "textStyle": DATE_TEXT_STYLE,
+                        "fields": DATE_TEXT_FIELDS,
                     }
                 }
             )
-        elif item["kind"] == "bullet":
+        elif item["kind"] in {"bullet", "presenter", "normal"}:
             reqs.append(
                 {
                     "updateTextStyle": {
@@ -347,6 +355,37 @@ def requests_for_replace(
             }
         )
     return reqs
+
+
+def flatten_tabs(tabs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Depth-first tab list, parents before their children."""
+    out: list[dict[str, Any]] = []
+    for tab in tabs or []:
+        out.append(tab)
+        out.extend(flatten_tabs(tab.get("childTabs")))
+    return out
+
+
+def tabs_matching_title(
+    tabs: list[dict[str, Any]] | None, title: str, *, exact: bool = False
+) -> list[dict[str, Any]]:
+    """Tabs whose title matches. Exact keeps case; otherwise ignore case and space."""
+    wanted = title if exact else title.strip().lower()
+    found: list[dict[str, Any]] = []
+    for tab in flatten_tabs(tabs):
+        actual = str((tab.get("tabProperties") or {}).get("title") or "")
+        candidate = actual if exact else actual.strip().lower()
+        if candidate == wanted:
+            found.append(tab)
+    return found
+
+
+def find_tab_by_title(
+    tabs: list[dict[str, Any]] | None, title: str
+) -> dict[str, Any] | None:
+    """First tab whose title matches, ignoring case and surrounding space."""
+    matches = tabs_matching_title(tabs, title)
+    return matches[0] if matches else None
 
 
 def paragraph_text(para_el: dict[str, Any]) -> str:
@@ -455,7 +494,7 @@ def blank_paragraph_requests(tab_id: str, tab: dict[str, Any]) -> list[dict[str,
         if _para_text(el):
             continue
         nxt = paras[i + 1].get("paragraph") or {}
-        if (nxt.get("paragraphStyle") or {}).get("namedStyleType") == "HEADING_3":
+        if (nxt.get("paragraphStyle") or {}).get("namedStyleType") == HEADING_NAMED_STYLE:
             continue
         if not nxt.get("bullet"):
             continue
@@ -483,7 +522,7 @@ def strip_spilled_bullets(tab_id: str, tab: dict[str, Any]) -> list[dict[str, An
             continue
         text = paragraph_text(para_el).strip()
         style = (para_el.get("paragraphStyle") or {}).get("namedStyleType")
-        if style == "HEADING_3":
+        if style == HEADING_NAMED_STYLE:
             continue
         is_motion = text.startswith("Motion:")
         is_none = is_empty_section_paragraph(text)
@@ -504,7 +543,7 @@ def strip_spilled_bullets(tab_id: str, tab: dict[str, Any]) -> list[dict[str, An
                     "updateParagraphStyle": {
                         "range": {"tabId": tab_id, "startIndex": start, "endIndex": end},
                         "paragraphStyle": MOTION_PARAGRAPH_STYLE,
-                        "fields": "namedStyleType,spaceBelow,indentEnd",
+                        "fields": MOTION_PARAGRAPH_FIELDS,
                     }
                 }
             )

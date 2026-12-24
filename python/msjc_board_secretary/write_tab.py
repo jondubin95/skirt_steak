@@ -23,10 +23,18 @@ from msjc_board_secretary.builder import (  # noqa: E402
     blank_paragraph_requests,
     disc_requests,
     document_to_paragraphs,
+    flatten_tabs,
     nesting_requests,
+    paragraph_text,
     preflight_paragraphs,
     requests_for_replace,
     strip_spilled_bullets,
+    tabs_matching_title,
+)
+from msjc_board_secretary.draft_check import draft_check_warnings  # noqa: E402
+from msjc_board_secretary.format_check import (  # noqa: E402
+    FormatCheckError,
+    check_minutes_format,
 )
 from msjc_board_secretary.schema import (  # noqa: E402
     MinutesDocument,
@@ -55,6 +63,7 @@ RECOVERY_MESSAGE = (
     "--write will cleanly wipe and rebuild the tab from the private JSON file."
 )
 PASS_NAMES = ("replace", "nesting", "discs", "blanks", "strip")
+SOURCE_TAB_TITLE = "Notes"
 
 
 def input_is_private(path: Path, repo_root: Path = REPO_ROOT) -> bool:
@@ -72,22 +81,23 @@ def input_is_private(path: Path, repo_root: Path = REPO_ROOT) -> bool:
     return False
 
 
-def flatten_tabs(tabs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for tab in tabs or []:
-        out.append(tab)
-        out.extend(flatten_tabs(tab.get("childTabs")))
-    return out
-
-
 def find_tab(tabs: list[dict[str, Any]], title: str) -> dict[str, Any]:
-    wanted = title.strip().lower()
-    for tab in tabs:
-        props = tab.get("tabProperties") or {}
-        if (props.get("title") or "").strip().lower() == wanted:
-            return tab
-    titles = [(t.get("tabProperties") or {}).get("title") for t in tabs]
-    raise WriteGuardError(f"Tab {title!r} not found. Available: {titles}")
+    matches = tabs_matching_title(tabs, title)
+    if len(matches) == 1:
+        return matches[0]
+    titles = [
+        (tab.get("tabProperties") or {}).get("title") for tab in flatten_tabs(tabs)
+    ]
+    if not matches:
+        raise WriteGuardError(f"Tab {title!r} not found. Available: {titles}")
+    raise WriteGuardError(
+        f"Tab {title!r} is ambiguous; {len(matches)} tabs share that title"
+    )
+
+
+def refuse_notes_output(output_tab: str) -> None:
+    if output_tab.strip().casefold() == SOURCE_TAB_TITLE.casefold():
+        raise WriteGuardError("refusing to write the Notes tab")
 
 
 def tab_id_of(tab: dict[str, Any]) -> str:
@@ -184,6 +194,10 @@ def build_docs_service(creds: Any) -> Any:
     return build("docs", "v1", credentials=creds, cache_discovery=False)
 
 
+def docs_client(creds_path: Path, token_path: Path) -> GoogleDocsClient:
+    return GoogleDocsClient(build_docs_service(load_credentials(creds_path, token_path)))
+
+
 class GoogleDocsClient:
     """Thin documents.get / documents.batchUpdate wrapper."""
 
@@ -224,24 +238,45 @@ def requests_for_pass(
     raise WriteGuardError(f"unknown pass {name}")
 
 
-def dry_run_summary(document: MinutesDocument) -> dict[str, Any]:
+def dry_run_summary(
+    document: MinutesDocument, warnings: tuple[str, ...] | None = None
+) -> dict[str, Any]:
     paragraphs = document_to_paragraphs(document)
     preflight_paragraphs(paragraphs)
     reqs = requests_for_replace("dry-run", 2, paragraphs)
+    if warnings is None:
+        warnings = draft_check_warnings(document)
     return {
         "mode": "dry-run",
         "paragraphs": len(paragraphs),
         "pass1Requests": len(reqs),
+        "draftCheckWarnings": list(warnings),
     }
 
 
 def _reload_output_tab(
-    client: Any, document_id: str, output_tab: str
-) -> tuple[dict[str, Any], dict[str, Any], str]:
+    client: Any,
+    document_id: str,
+    *,
+    expected_title: str,
+    output_tab: str,
+    pinned_tab_id: str,
+) -> tuple[dict[str, Any], str]:
     doc = client.get_document(document_id)
+    tab = find_tab(doc.get("tabs") or [], output_tab)
     revision = str(doc.get("revisionId") or "")
-    tab = find_tab(flatten_tabs(doc.get("tabs")), output_tab)
-    return doc, tab, revision
+    validate_target_identity(
+        actual_title=str(doc.get("title") or ""),
+        expected_title=expected_title,
+        actual_output_tab=tab_title_of(tab),
+        expected_output_tab=output_tab,
+        revision_id=revision,
+    )
+    if tab_id_of(tab) != pinned_tab_id:
+        raise WriteGuardError(
+            f"output tab id {tab_id_of(tab)!r} does not match pinned {pinned_tab_id!r}"
+        )
+    return tab, revision
 
 
 def perform_write(
@@ -253,10 +288,11 @@ def perform_write(
     input_tab: str,
     output_tab: str,
 ) -> dict[str, Any]:
+    refuse_notes_output(output_tab)
     paragraphs = document_to_paragraphs(document)
     preflight_paragraphs(paragraphs)
     doc = client.get_document(document_id)
-    tabs = flatten_tabs(doc.get("tabs"))
+    tabs = doc.get("tabs") or []
     source = find_tab(tabs, input_tab)
     target = find_tab(tabs, output_tab)
     validate_write_guards(
@@ -270,12 +306,13 @@ def perform_write(
         revision_id=str(doc.get("revisionId") or ""),
     )
     revision = str(doc.get("revisionId") or "")
+    pinned_tab_id = tab_id_of(target)
     counts: dict[str, int] = {}
     completed = 0
     current = target
     try:
         for name in PASS_NAMES:
-            reqs = requests_for_pass(name, tab_id_of(target), paragraphs, current)
+            reqs = requests_for_pass(name, pinned_tab_id, paragraphs, current)
             counts[name] = len(reqs)
             if not reqs:
                 continue
@@ -286,7 +323,13 @@ def perform_write(
                 attach_write_control({"requests": reqs}, revision),
             )
             completed += 1
-            _doc, current, revision = _reload_output_tab(client, document_id, output_tab)
+            current, revision = _reload_output_tab(
+                client,
+                document_id,
+                expected_title=expected_title,
+                output_tab=output_tab,
+                pinned_tab_id=pinned_tab_id,
+            )
     except Exception:
         if completed >= 1:
             print(RECOVERY_MESSAGE, file=sys.stderr)
@@ -295,20 +338,35 @@ def perform_write(
         "mode": "write",
         "documentTitle": expected_title,
         "outputTab": output_tab,
-        "tabId": tab_id_of(target),
+        "tabId": pinned_tab_id,
         "requestCounts": counts,
         "url": f"https://docs.google.com/document/d/{document_id}/edit",
     }
 
 
-def tab_plain_text(tab: dict[str, Any]) -> str:
+def _body_plain_text(content: list[dict[str, Any]]) -> str:
     chunks: list[str] = []
-    content = (tab.get("documentTab") or {}).get("body", {}).get("content") or []
     for element in content:
-        paragraph = element.get("paragraph") or {}
-        for run in paragraph.get("elements") or []:
-            chunks.append((run.get("textRun") or {}).get("content") or "")
+        if "paragraph" in element:
+            chunks.append(paragraph_text(element.get("paragraph") or {}))
+            continue
+        table = element.get("table")
+        if table:
+            for row in table.get("tableRows") or []:
+                for cell in row.get("tableCells") or []:
+                    chunks.append(_body_plain_text(cell.get("content") or []))
+            continue
+        if "sectionBreak" in element:
+            continue
+        raise WriteGuardError(
+            "output tab contains a structure the replacement counter cannot read"
+        )
     return "".join(chunks)
+
+
+def tab_plain_text(tab: dict[str, Any]) -> str:
+    content = (tab.get("documentTab") or {}).get("body", {}).get("content") or []
+    return _body_plain_text(content)
 
 
 def replace_all_request(tab_id: str, find_text: str, replacement: str) -> dict[str, Any]:
@@ -336,6 +394,8 @@ def load_replace_pair(path: Path) -> tuple[str, str]:
         raise SystemExit("replace JSON replaceWith must be a string")
     if find_text == replacement:
         raise SystemExit("replace JSON find and replaceWith are the same")
+    if any(mark in find_text or mark in replacement for mark in ("\n", "\r", "\u2028", "\u2029")):
+        raise SystemExit("replace JSON must not contain a paragraph break")
     return find_text, replacement
 
 
@@ -351,8 +411,9 @@ def perform_replace(
     """Replace one exact phrase on the output tab. Leave every other tab alone."""
     if not find_text or find_text == replacement:
         raise WriteGuardError("replace needs two different strings")
+    refuse_notes_output(output_tab)
     doc = client.get_document(document_id)
-    target = find_tab(flatten_tabs(doc.get("tabs")), output_tab)
+    target = find_tab(doc.get("tabs") or [], output_tab)
     revision = str(doc.get("revisionId") or "")
     validate_target_identity(
         actual_title=str(doc.get("title") or ""),
@@ -366,13 +427,21 @@ def perform_replace(
         raise WriteGuardError(
             f"{output_tab} contains {matches} matches; refusing to replace"
         )
-    client.batch_update(
+    response = client.batch_update(
         document_id,
         attach_write_control(
             {"requests": [replace_all_request(tab_id_of(target), find_text, replacement)]},
             revision,
         ),
     )
+    replies = response.get("replies") or []
+    changed = ((replies[0] if replies else {}).get("replaceAllText") or {}).get(
+        "occurrencesChanged"
+    )
+    if changed != 1:
+        raise WriteGuardError(
+            f"replacement changed {changed!r} occurrences; expected 1"
+        )
     return {
         "mode": "replace",
         "documentTitle": expected_title,
@@ -381,6 +450,50 @@ def perform_replace(
         "matches": 1,
         "url": f"https://docs.google.com/document/d/{document_id}/edit",
     }
+
+
+def _print_write_result(
+    summary: dict[str, Any],
+    client: Any,
+    *,
+    document_id: str,
+    expected_title: str,
+    output_tab: str,
+) -> int:
+    print(json.dumps(summary, indent=2))
+    report_format_check(
+        client,
+        document_id=document_id,
+        expected_title=expected_title,
+        output_tab=output_tab,
+        output_stream=sys.stderr,
+    )
+    return 0
+
+
+def report_format_check(
+    client: Any,
+    *,
+    document_id: str,
+    expected_title: str,
+    output_tab: str,
+    output_stream: TextIO,
+) -> bool:
+    """Re-read the output tab and print format departures. Never writes."""
+    try:
+        doc = client.get_document(document_id)
+        actual_title = str(doc.get("title") or "")
+        if actual_title != expected_title:
+            raise FormatCheckError(
+                f"document title {actual_title!r} does not match expected {expected_title!r}"
+            )
+        report = check_minutes_format(doc, output_tab)
+    except Exception as exc:  # noqa: BLE001
+        # Docs client errors are not a fixed set. Report that the format was not verified.
+        print(f"format was not verified: {exc}", file=output_stream)
+        return False
+    print(report.render(), file=output_stream)
+    return True
 
 
 def _load_document(path: Path) -> MinutesDocument:
@@ -416,6 +529,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Private JSON with find and replaceWith. Changes one phrase on the output tab.",
     )
     parser.add_argument("--write", action="store_true", help="Mutate the output tab.")
+    parser.add_argument(
+        "--check-format",
+        action="store_true",
+        help="Read the output tab and print format departures. Does not write.",
+    )
     parser.add_argument("--document-id", default="")
     parser.add_argument("--expected-document-title", default="")
     parser.add_argument("--input-tab", default="")
@@ -434,6 +552,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--token", default=str(DEFAULT_TOKEN))
     args = parser.parse_args(argv)
 
+    if args.check_format:
+        if args.write or args.input or args.replace:
+            raise SystemExit("pass --check-format alone, without --write, --input, or --replace")
+        _require_flags(args, _REPLACE_FLAGS, "check format")
+        client = docs_client(Path(args.creds), Path(args.token))
+        verified = report_format_check(
+            client,
+            document_id=args.document_id,
+            expected_title=args.expected_document_title,
+            output_tab=args.output_tab,
+            output_stream=sys.stdout,
+        )
+        return 0 if verified else 1
+
     if args.replace:
         if args.input:
             raise SystemExit("pass either --input or --replace, not both")
@@ -449,8 +581,11 @@ def main(argv: list[str] | None = None) -> int:
         phrase_errors = minutes_phrase_errors(replacement)
         if phrase_errors:
             raise SystemExit("refusing the replacement: " + "; ".join(phrase_errors))
-        creds = load_credentials(Path(args.creds), Path(args.token))
-        client = GoogleDocsClient(build_docs_service(creds))
+        try:
+            refuse_notes_output(args.output_tab)
+        except WriteGuardError as exc:
+            raise SystemExit(str(exc)) from exc
+        client = docs_client(Path(args.creds), Path(args.token))
         try:
             summary = perform_replace(
                 client,
@@ -462,11 +597,16 @@ def main(argv: list[str] | None = None) -> int:
             )
         except WriteGuardError as exc:
             raise SystemExit(str(exc)) from exc
-        print(json.dumps(summary, indent=2))
-        return 0
+        return _print_write_result(
+            summary,
+            client,
+            document_id=args.document_id,
+            expected_title=args.expected_document_title,
+            output_tab=args.output_tab,
+        )
 
     if not args.input:
-        raise SystemExit("pass --input or --replace")
+        raise SystemExit("pass --input, --replace, or --check-format")
 
     document = _load_document(Path(args.input))
     reasons: list[str] = []
@@ -479,9 +619,12 @@ def main(argv: list[str] | None = None) -> int:
     reasons.extend(minutes_shape_errors(document))
     if reasons:
         raise SystemExit("refusing the minutes: " + "; ".join(reasons))
+    warnings = draft_check_warnings(document)
     if not args.write:
-        print(json.dumps(dry_run_summary(document), indent=2))
+        print(json.dumps(dry_run_summary(document, warnings), indent=2))
         return 0
+    for warning in warnings:
+        print("draft check warning: " + warning, file=sys.stderr)
 
     _require_flags(args, _FULL_WRITE_FLAGS, "write")
     source = Path(args.input)
@@ -500,8 +643,11 @@ def main(argv: list[str] | None = None) -> int:
         )
     except WriteGuardError as exc:
         raise SystemExit(str(exc)) from exc
-    creds = load_credentials(Path(args.creds), Path(args.token))
-    client = GoogleDocsClient(build_docs_service(creds))
+    try:
+        refuse_notes_output(args.output_tab)
+    except WriteGuardError as exc:
+        raise SystemExit(str(exc)) from exc
+    client = docs_client(Path(args.creds), Path(args.token))
     try:
         summary = perform_write(
             client,
@@ -513,8 +659,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     except WriteGuardError as exc:
         raise SystemExit(str(exc)) from exc
-    print(json.dumps(summary, indent=2))
-    return 0
+    return _print_write_result(
+        summary,
+        client,
+        document_id=args.document_id,
+        expected_title=args.expected_document_title,
+        output_tab=args.output_tab,
+    )
 
 
 if __name__ == "__main__":

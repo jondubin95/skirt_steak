@@ -19,6 +19,13 @@ DOC_URL = "https://docs.google.com/document/d/abc_DEF-123/edit?usp=sharing"
 MODIFIED = "2026-04-12T15:30:00.000Z"
 
 
+class HTTPError(Exception):
+    pass
+
+
+HTTPError.__module__ = "requests.exceptions"
+
+
 class Response:
     def __init__(self, status_code: int, content: bytes = b"") -> None:
         self.status_code = status_code
@@ -26,7 +33,7 @@ class Response:
 
     def raise_for_status(self) -> None:
         if self.status_code >= 400:
-            raise RuntimeError(f"status {self.status_code}")
+            raise HTTPError(f"status {self.status_code}")
 
 
 class Session:
@@ -243,10 +250,11 @@ class ExportTests(unittest.TestCase):
         listed = [revision("4", {"text/markdown": "http://md"})]
         with tempfile.TemporaryDirectory() as tmp:
             with patch.object(revisions.time, "sleep") as sleep:
-                with self.assertRaises(RuntimeError):
-                    revisions.export_revisions(
-                        session, "doc", ["4"], "text/markdown", Path(tmp), listed
-                    )
+                result = revisions.export_revisions(
+                    session, "doc", ["4"], "text/markdown", Path(tmp), listed
+                )
+            self.assertEqual(result.failed, ["4"])
+            self.assertEqual(result.written, [])
         self.assertEqual(
             [call.args[0] for call in sleep.call_args_list],
             [5, 10, 20, 40, 80],
@@ -254,15 +262,10 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(session.urls, ["http://md"] * 6)
 
     def test_http_error_on_one_revision_does_not_abort_the_rest(self) -> None:
-        class HttpError(Exception):
-            pass
-
-        HttpError.__module__ = "googleapiclient.errors"
-
         def fetch(session: object, url: str) -> Response:
             del session
             if url == "http://bad":
-                raise HttpError("403 rate limit")
+                raise HTTPError("404 missing")
             return Response(200, b"kept")
 
         listed = [
@@ -283,7 +286,7 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(result.failed, ["1"])
             self.assertEqual(result.written, [path])
             self.assertEqual(path.read_bytes(), b"kept")
-            self.assertIn("403 rate limit", stderr.getvalue())
+            self.assertIn("404 missing", stderr.getvalue())
 
 
 class CommentTests(unittest.TestCase):
@@ -433,12 +436,19 @@ class MainTests(unittest.TestCase):
             self.assertEqual(comments["comments"][0]["id"], "c1")
             self.assertNotIn("kept on disk", stdout.getvalue())
 
-    def test_export_requires_ids_or_all_before_credentials(self) -> None:
-        with patch.object(revisions, "load_credentials") as load:
-            with self.assertRaises(SystemExit) as caught:
-                revisions.main(["export", "raw-doc"])
-        self.assertIn("Pass revision ids or --all", str(caught.exception))
-        self.assertFalse(load.called)
+    def test_invalid_export_arguments_exit_before_credentials(self) -> None:
+        cases = (
+            (["export", "raw-doc"], "Pass revision ids or --all"),
+            (["export", "raw-doc", "1", "--all"], "not both"),
+            (["list", "../secret"], "letters, digits"),
+        )
+        for argv, needle in cases:
+            with self.subTest(argv=argv):
+                with patch.object(revisions, "load_credentials") as load:
+                    with self.assertRaises(SystemExit) as caught:
+                        revisions.main(argv)
+                self.assertIn(needle, str(caught.exception))
+                self.assertFalse(load.called)
 
     def test_list_prints_unknown_when_the_display_name_is_missing(self) -> None:
         drive = Drive(
@@ -465,61 +475,53 @@ class MainTests(unittest.TestCase):
         self.assertNotIn("member@example.com", stdout.getvalue())
         self.assertNotIn("emailAddress", revisions.REVISION_FIELDS)
 
-    def test_export_all_with_ids_exits_before_credentials(self) -> None:
-        with patch.object(revisions, "load_credentials") as load:
-            with self.assertRaises(SystemExit) as caught:
-                revisions.main(["export", "raw-doc", "1", "--all"])
-        self.assertIn("not both", str(caught.exception))
-        self.assertFalse(load.called)
-
-    def test_invalid_doc_id_exits_before_credentials(self) -> None:
-        with patch.object(revisions, "load_credentials") as load:
-            with self.assertRaises(SystemExit) as caught:
-                revisions.main(["list", "../secret"])
-        self.assertIn("letters, digits", str(caught.exception))
-        self.assertFalse(load.called)
-
-    def test_incomplete_export_exits_nonzero(self) -> None:
-        listed = [
-            revision("1", {"text/plain": "http://plain"}),
-            revision("2", {}),
-        ]
-        drive = Drive(revision_pages=[{"revisions": listed}])
-        session = Session([Response(200, b"plain-export")])
-        with tempfile.TemporaryDirectory() as tmp:
-            stderr = io.StringIO()
-            with (
-                patch.object(revisions, "load_credentials", return_value="creds"),
-                patch.object(revisions, "build_drive", return_value=drive),
-                patch.object(revisions, "authorized_session", return_value=session),
-                redirect_stdout(io.StringIO()),
-                redirect_stderr(stderr),
-            ):
-                code = revisions.main(
-                    ["export", "raw-doc", "--all", "--mime", "text/markdown"]
+    def test_incomplete_or_failed_export_exits_nonzero(self) -> None:
+        skipped = (
+            [
+                revision("1", {"text/plain": "http://plain"}),
+                revision("2", {}),
+            ],
+            Session([Response(200, b"plain-export")]),
+            None,
+            "Wrote 1 of 2 revisions; skipped 1; failed 0.",
+        )
+        failed = (
+            [revision("1", {"text/markdown": "http://md"})],
+            Session([]),
+            HTTPError("500"),
+            "Wrote 0 of 1 revisions; skipped 0; failed 1.",
+        )
+        for listed, session, fetch_error, needle in (skipped, failed):
+            with self.subTest(needle=needle):
+                drive = Drive(revision_pages=[{"revisions": listed}])
+                stderr = io.StringIO()
+                fetch_patch = (
+                    patch.object(revisions, "fetch_export", side_effect=fetch_error)
+                    if fetch_error is not None
+                    else patch.object(revisions, "authorized_session", return_value=session)
                 )
-        self.assertEqual(code, 1)
-        self.assertIn("Wrote 1 of 2 revisions; skipped 1; failed 0.", stderr.getvalue())
-
-    def test_failed_revision_export_exits_nonzero(self) -> None:
-        class HttpError(Exception):
-            pass
-
-        HttpError.__module__ = "googleapiclient.errors"
-        listed = [revision("1", {"text/markdown": "http://md"})]
-        drive = Drive(revision_pages=[{"revisions": listed}])
-        stderr = io.StringIO()
-        with (
-            patch.object(revisions, "load_credentials", return_value="creds"),
-            patch.object(revisions, "build_drive", return_value=drive),
-            patch.object(revisions, "authorized_session", return_value=Session([])),
-            patch.object(revisions, "fetch_export", side_effect=HttpError("500")),
-            redirect_stderr(stderr),
-            redirect_stdout(io.StringIO()),
-        ):
-            code = revisions.main(["export", "raw-doc", "--all"])
-        self.assertEqual(code, 1)
-        self.assertIn("Wrote 0 of 1 revisions; skipped 0; failed 1.", stderr.getvalue())
+                with tempfile.TemporaryDirectory() as tmp:
+                    with (
+                        patch.object(revisions, "load_credentials", return_value="creds"),
+                        patch.object(revisions, "build_drive", return_value=drive),
+                        patch.object(revisions, "authorized_session", return_value=session),
+                        fetch_patch,
+                        redirect_stdout(io.StringIO()),
+                        redirect_stderr(stderr),
+                    ):
+                        code = revisions.main(
+                            [
+                                "--out",
+                                tmp,
+                                "export",
+                                "raw-doc",
+                                "--all",
+                                "--mime",
+                                "text/markdown",
+                            ]
+                        )
+                self.assertEqual(code, 1)
+                self.assertIn(needle, stderr.getvalue())
 
     def test_drive_http_error_exits_nonzero_without_a_traceback(self) -> None:
         class HttpError(Exception):

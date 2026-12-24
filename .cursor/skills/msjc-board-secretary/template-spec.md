@@ -21,11 +21,11 @@ The agent supplies title text only. The writer generates glyphs, spacing, and st
 |---|---|---|
 | Masthead | `date`, `organization`, `title` | Date at 12pt. Organization and title centered, underlined; organization 14pt bold. |
 | Attendance | `label` plus `groups` or `names` | Label at 12pt. Each group is a bullet whose category prefix is bold 12pt (`Officers: Sam Ortiz`). |
-| Section | `title` | Blank paragraph, then a `HEADING_3` whose text is the title only. One `UPPER_ROMAN` list (`glyphFormat` `%0.`) covers every section. Run override: Arial, 13pt, bold, black. |
+| Section | `title` | Blank paragraph, then a `HEADING_3` whose text is the title only. One `UPPER_ROMAN` list (`glyphFormat` `%0.`) covers every section. Run override: Arial, 13pt, not bold, `#434343`. Paragraph override: space above 0, space below 0, right indent 30pt. |
 | Presenter | `text` | Italic normal paragraph, for example `Presented by Alex Rivera.` |
 | Bullet | `text`, `level` | Default disc list. Level is leading tabs, not typed spaces. Body stays Arial 11. |
-| Motion | `body`, optional `verdict` | Plain paragraph, 12pt below, no border. The whole line is underlined. `Motion` and `Motion Passes.` or `Motion Fails.` are bold. |
-| Paragraph | `text`, optional `italic` | Normal paragraph. `italic: true` italicizes the whole line. `None.` is not a list item. |
+| Motion | `body`, optional `verdict` | Plain paragraph at the left margin, 12pt below, no border. The whole line is underlined. `Motion` and `Motion Passes.` or `Motion Fails.` are bold. |
+| Paragraph | `text`, optional `italic` | Normal paragraph. A plain paragraph directly under a heading has 12pt space after. `italic: true` italicizes the whole line. `None.` is not a list item. |
 
 Do not type `### I.` or a blockquote. Those forms are not the minutes.
 
@@ -33,14 +33,14 @@ Named styles on a typical source doc are not the minutes look (`HEADING_3` is 14
 
 Do not use the `BULLET_DISC_CIRCLE_SQUARE` preset in a hand edit. `disc_requests` is the pass that creates disc glyphs, and that pass currently sends `bulletPreset` `BULLET_DISC_CIRCLE_SQUARE`.
 
-Do not leave a section heading as only the raw `HEADING_3` named style. The writer does not emit 14pt gray, 16pt above, or 4pt below. `requests_for_replace` sets `namedStyleType` to `HEADING_3` with `spaceAbove` 0 and `spaceBelow` 0, then overrides the run with `HEADING_TEXT_STYLE`: Arial, 13pt, bold, black. A blank paragraph is inserted before each section.
+Do not leave a section heading as only the raw `HEADING_3` named style. That named style is 14pt, 16pt above, and 4pt below. `requests_for_replace` sets `namedStyleType` to `HEADING_3` with `spaceAbove` 0, `spaceBelow` 0, and `indentEnd` 30, then overrides the run with `HEADING_TEXT_STYLE`: Arial, 13pt, not bold, `#434343`. A blank paragraph is inserted before each section. The format checker resolves a missing run size from the named style, so a copied heading that kept only `HEADING_3` is reported as 14pt.
 
 ## Bullet voice
 
 Notes are a transcript. Minutes are one bullet per point.
 
 - Level 0 is a short topic label (`Hall rental`, `Volunteer schedule`), not a sentence.
-- Level 1 states the outcome and keeps the roster name of anyone the notes credit. Merge only consecutive turns by the same person, or turns that state the same outcome, into one sentence that still names them.
+- Level 1 states the outcome and keeps the roster name of anyone the notes credit. Merge only consecutive turns by the same person, or turns that state the same outcome, into one sentence that still names them. Use neutral, professional language; keep the substance and who took the position.
 - A line with no speaker stays unattributed. Do not collapse several people's distinct positions into one nameless bullet.
 - Drop placeholder lines. Do not write a bullet that says the notes omitted something.
 - Nesting: see SKILL.md, Minutes voice and structure.
@@ -82,7 +82,7 @@ One `motion` item. House labels and verdicts: see SKILL.md, Motions. `verdict` `
 
 ## Names
 
-Expand a first name or nickname only to the full name in the Notes attendance block (`Jo` → `Jordan Hale`). Someone who is not on that block stays as written. Do not swap two different people onto one name. Do not swap English and Hebrew names between two different people. If the notes say `Alex` and the attendance block lists `Alex Rivera`, use `Alex Rivera`. If the notes name a different person who is not on the block, leave that name unchanged.
+Name expansion follows SKILL.md, Names.
 
 A presenter line names only the person who presented. People who spoke, asked questions, or weighed in stay in the bullets. When the notes name a presenter, use that name. When the notes do not name a presenter, omit the line. Do not keep a presenter line carried over from the skeleton or the Minutes tab.
 
@@ -105,7 +105,7 @@ Fictional raw note:
 
 ```
 - Alex Rivera presented
-- jo moved to accept the march minutes, jordan seconded, passed
+- jo moved to accept the march minutes, alex seconded, passed
 ```
 
 Semantic items (heading text only; the Roman glyph is not in the JSON):
@@ -113,10 +113,10 @@ Semantic items (heading text only; the Roman glyph is not in the JSON):
 ```json
 {"kind": "section", "title": "Accept Minutes"}
 {"kind": "presenter", "text": "Presented by Alex Rivera."}
-{"kind": "motion", "body": "Alex Rivera moves to accept the March minutes. Jordan Hale seconds. Passed.", "verdict": "passes"}
+{"kind": "motion", "body": "Jordan Hale moves to accept the March minutes. Alex Rivera seconds. Passed.", "verdict": "passes"}
 ```
 
-The presenter line names only Alex Rivera. Jordan Hale seconded and is not a second presenter. If that first note line were missing, omit the presenter item.
+The presenter line names only Alex Rivera. Jordan Hale moved, so the motion uses that name. Alex Rivera seconded and is not a second presenter. If that first note line were missing, omit the presenter item.
 
 Failure modes to avoid, described without a source document:
 
