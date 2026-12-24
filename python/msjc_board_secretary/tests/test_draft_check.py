@@ -159,6 +159,33 @@ class DraftCheckTests(unittest.TestCase):
         )
         self.assertTrue(any("Casey Nguyen" in warning for warning in guest))
 
+    def test_listed_speakers_are_not_flagged_after_titles_or_sentence_breaks(self) -> None:
+        for text in (
+            "Yesterday Alex Rivera said the hall is open.",
+            "Rabbi Alex Rivera said the hall is open.",
+            "President Sam Ortiz reported the hall is open.",
+            "The Education Committee reported the hall is open.",
+            "The board spoke to Alex Rivera. Sam Ortiz said the hall is open.",
+        ):
+            warnings = _warnings({"kind": "bullet", "level": 1, "text": text})
+            self.assertFalse(
+                any("not in the attendance list" in warning for warning in warnings),
+                (text, warnings),
+            )
+
+    def test_unlisted_speaker_still_warns_after_a_title_or_filler_word(self) -> None:
+        for text in (
+            "Casey Nguyen said the hall is open.",
+            "Yesterday Casey Nguyen said the hall is open.",
+            "Rabbi Casey Nguyen said the hall is open.",
+            "Casey Nguyen Jr. said the hall is open.",
+        ):
+            warnings = _warnings({"kind": "bullet", "level": 1, "text": text})
+            self.assertTrue(
+                any("Casey Nguyen" in warning for warning in warnings),
+                (text, warnings),
+            )
+
     def test_listed_guest_and_mentions_are_not_flagged(self) -> None:
         listed = _warnings(
             {"kind": "bullet", "level": 1, "text": "Rabbi Mendes said the hall is open."}

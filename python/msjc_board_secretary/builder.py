@@ -10,9 +10,11 @@ from typing import Any
 
 from .format_spec import (
     ATTENDANCE_FONT_SIZE_PT,
+    ATTENDANCE_LABEL,
     BODY_TEXT_FIELDS,
     BODY_TEXT_STYLE,
     DATE_FONT_SIZE_PT,
+    HEADING_NAMED_STYLE,
     HEADING_PARAGRAPH_FIELDS,
     HEADING_PARAGRAPH_STYLE,
     HEADING_TEXT_FIELDS,
@@ -86,7 +88,7 @@ def _masthead_paragraphs(item: MinutesItem) -> list[Paragraph]:
 
 
 def _attendance_paragraphs(item: MinutesItem) -> list[Paragraph]:
-    out = [para("date", item.label or "In attendance:")]
+    out = [para("date", item.label or ATTENDANCE_LABEL)]
     if item.groups:
         for group in item.groups:
             label = f"{group.category}: "
@@ -349,6 +351,27 @@ def requests_for_replace(
     return reqs
 
 
+def flatten_tabs(tabs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Depth-first tab list, parents before their children."""
+    out: list[dict[str, Any]] = []
+    for tab in tabs or []:
+        out.append(tab)
+        out.extend(flatten_tabs(tab.get("childTabs")))
+    return out
+
+
+def find_tab_by_title(
+    tabs: list[dict[str, Any]] | None, title: str
+) -> dict[str, Any] | None:
+    """First tab whose title matches, ignoring case and surrounding space."""
+    wanted = title.strip().lower()
+    for tab in flatten_tabs(tabs):
+        props = tab.get("tabProperties") or {}
+        if (props.get("title") or "").strip().lower() == wanted:
+            return tab
+    return None
+
+
 def paragraph_text(para_el: dict[str, Any]) -> str:
     return "".join(
         (el.get("textRun") or {}).get("content", "") for el in para_el.get("elements") or []
@@ -455,7 +478,7 @@ def blank_paragraph_requests(tab_id: str, tab: dict[str, Any]) -> list[dict[str,
         if _para_text(el):
             continue
         nxt = paras[i + 1].get("paragraph") or {}
-        if (nxt.get("paragraphStyle") or {}).get("namedStyleType") == "HEADING_3":
+        if (nxt.get("paragraphStyle") or {}).get("namedStyleType") == HEADING_NAMED_STYLE:
             continue
         if not nxt.get("bullet"):
             continue
@@ -483,7 +506,7 @@ def strip_spilled_bullets(tab_id: str, tab: dict[str, Any]) -> list[dict[str, An
             continue
         text = paragraph_text(para_el).strip()
         style = (para_el.get("paragraphStyle") or {}).get("namedStyleType")
-        if style == "HEADING_3":
+        if style == HEADING_NAMED_STYLE:
             continue
         is_motion = text.startswith("Motion:")
         is_none = is_empty_section_paragraph(text)

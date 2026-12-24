@@ -11,6 +11,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
+from .format_spec import ATTENDANCE_LABEL
+
 SCHEMA_VERSION = 1
 ITEM_KINDS = frozenset(
     {"masthead", "attendance", "section", "presenter", "bullet", "motion", "paragraph"}
@@ -584,17 +586,24 @@ def absent_speaker_conflicts(document: MinutesDocument) -> tuple[str, ...]:
     that does not use a speaking, presenting, moving, or seconding verb, and
     is not "Presented by", is discussion, and it is allowed.
     """
-    texts: list[str] = []
-    for item in document.items:
-        if item.kind in {"presenter", "bullet", "paragraph"} and item.text:
-            texts.append(item.text)
-        elif item.kind == "motion" and item.body:
-            texts.append(item.body)
+    texts = [text for _location, text in discussion_texts(document)]
     conflicts: list[str] = []
     for name in _absent_names(document):
         if any(_speaking_credit(name, text) for text in texts):
             conflicts.append(name)
     return tuple(conflicts)
+
+
+def discussion_texts(document: MinutesDocument) -> tuple[tuple[str, str], ...]:
+    """Presenter, bullet, paragraph, and motion text, with items[n] locations."""
+    found: list[tuple[str, str]] = []
+    for index, item in enumerate(document.items):
+        location = f"items[{index}]"
+        if item.kind in {"presenter", "bullet", "paragraph"} and item.text:
+            found.append((location, item.text))
+        elif item.kind == "motion" and item.body:
+            found.append((location, item.body))
+    return tuple(found)
 
 
 _PRESENTER_LINE = re.compile(r"^Presented by \S.*\.$")
@@ -614,7 +623,6 @@ _ROMAN_HEADING_AT_START = re.compile(r"^(?:[([]\s*)?([IVXLCDM]+)(?=[.)])")
 _ROMAN_VALUE = re.compile(r"^M{0,4}(CM|CD|D?C{0,3})(XC|XL|L?X{0,3})(IX|IV|V?I{0,3})$")
 _PLACEHOLDER_XXX = re.compile(r"\bXXX\b", re.IGNORECASE)
 _CLOSING_SECTIONS = ("Old Business", "New Business", "Adjournment")
-_ATTENDANCE_LABEL = "In attendance:"
 # The empty closing section is one paragraph whose text is exactly "None.".
 # A paragraph that only strips to "None." is the same marker, and it is an
 # error when it is padded or when it sits beside other text. Do not strip
@@ -764,8 +772,8 @@ def minutes_shape_errors(document: MinutesDocument) -> tuple[str, ...]:
         where = f"items[{index}]"
         for label, value in _item_strings(item):
             errors.extend(_placeholder_errors(value, f"{where} {label}"))
-        if item.kind == "attendance" and item.label != _ATTENDANCE_LABEL:
-            errors.append(f"{where} attendance label must be {_ATTENDANCE_LABEL!r}")
+        if item.kind == "attendance" and item.label != ATTENDANCE_LABEL:
+            errors.append(f"{where} attendance label must be {ATTENDANCE_LABEL!r}")
         if item.kind == "presenter" and not _PRESENTER_LINE.fullmatch(item.text or ""):
             errors.append(f"{where} presenter must be 'Presented by <name>.'")
         if item.kind == "section" and item.title:

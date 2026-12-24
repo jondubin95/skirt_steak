@@ -10,8 +10,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from msjc_board_secretary.builder import (  # noqa: E402
+    blank_paragraph_requests,
+    disc_requests,
+    docs_len,
     document_to_paragraphs,
+    nesting_requests,
+    paragraph_text,
     requests_for_replace,
+    strip_spilled_bullets,
 )
 from msjc_board_secretary.format_check import (  # noqa: E402
     FormatCheckError,
@@ -33,6 +39,8 @@ BLACK = {"color": {"rgbColor": {"red": 0, "green": 0, "blue": 0}}}
 
 
 def _pt(magnitude: float) -> dict:
+    if magnitude == 0:
+        return {"unit": "PT"}
     return {"magnitude": magnitude, "unit": "PT"}
 
 
@@ -242,6 +250,239 @@ def _minutes_paragraphs(document: dict) -> list[dict]:
     return document["tabs"][1]["documentTab"]["body"]["content"]
 
 
+def _named_styles_for_writer() -> dict:
+    styles = _named_styles()
+    styles["styles"][0]["textStyle"]["fontSize"] = _pt(10)
+    return styles
+
+
+def _utf16_slice(text: str, start: int, end: int) -> str:
+    encoded = text.encode("utf-16-le")
+    return encoded[start * 2 : end * 2].decode("utf-16-le")
+
+
+def _apply_text_style(
+    paragraph: dict,
+    paragraph_start: int,
+    range_start: int,
+    range_end: int,
+    style: dict,
+    fields: str,
+) -> None:
+    field_names = [name for name in fields.split(",") if name]
+    rebuilt = []
+    cursor = paragraph_start
+    for element in paragraph.get("elements") or []:
+        content = (element.get("textRun") or {}).get("content") or ""
+        element_end = cursor + docs_len(content)
+        run_style = dict((element.get("textRun") or {}).get("textStyle") or {})
+        if element_end <= range_start or cursor >= range_end:
+            rebuilt.append(element)
+            cursor = element_end
+            continue
+        pieces = []
+        local_start = max(range_start, cursor) - cursor
+        local_end = min(range_end, element_end) - cursor
+        if local_start > 0:
+            pieces.append((_utf16_slice(content, 0, local_start), dict(run_style)))
+        updated = dict(run_style)
+        for name in field_names:
+            if name in style:
+                updated[name] = style[name]
+        pieces.append((_utf16_slice(content, local_start, local_end), updated))
+        if local_end < docs_len(content):
+            pieces.append((_utf16_slice(content, local_end, docs_len(content)), dict(run_style)))
+        for piece_text, piece_style in pieces:
+            if piece_text:
+                rebuilt.append({"textRun": {"content": piece_text, "textStyle": piece_style}})
+        cursor = element_end
+    paragraph["elements"] = rebuilt
+
+
+def _reindex(content: list[dict]) -> None:
+    cursor = 1
+    for element in content:
+        text = paragraph_text(element.get("paragraph") or {})
+        element["startIndex"] = cursor
+        element["endIndex"] = cursor + docs_len(text)
+        cursor = element["endIndex"]
+
+
+def _blank_paragraph() -> dict:
+    return {
+        "paragraph": {
+            "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
+            "elements": [{"textRun": {"content": "\n", "textStyle": {}}}],
+        }
+    }
+
+
+def _insert_text(content: list[dict], index: int, text: str) -> None:
+    _reindex(content)
+    for position, element in enumerate(content):
+        start = element["startIndex"]
+        end = element["endIndex"]
+        if not (start <= index < end or (index == end and position == len(content) - 1)):
+            continue
+        paragraph = element["paragraph"]
+        current = paragraph_text(paragraph)
+        offset = index - start
+        if text == "\n" and offset == 0:
+            content.insert(position, _blank_paragraph())
+            _reindex(content)
+            return
+        if text != "\n" and offset == 0:
+            first = (paragraph.get("elements") or [{}])[0]
+            run = first.setdefault("textRun", {"content": "", "textStyle": {}})
+            run["content"] = text + (run.get("content") or "")
+            _reindex(content)
+            return
+        before = _utf16_slice(current, 0, offset)
+        after = _utf16_slice(current, offset, docs_len(current))
+        if text == "\n":
+            paragraph["elements"] = [
+                {"textRun": {"content": before + "\n", "textStyle": {}}}
+            ]
+            content.insert(
+                position + 1,
+                {
+                    "paragraph": {
+                        "paragraphStyle": dict(paragraph.get("paragraphStyle") or {}),
+                        "elements": [
+                            {"textRun": {"content": after, "textStyle": {}}}
+                        ],
+                    }
+                },
+            )
+        else:
+            paragraph["elements"] = [
+                {"textRun": {"content": before + text + after, "textStyle": {}}}
+            ]
+        _reindex(content)
+        return
+    raise AssertionError(f"insert index {index} was outside the fake tab")
+
+
+def _delete_range(content: list[dict], start: int, end: int) -> None:
+    _reindex(content)
+    kept = []
+    for element in content:
+        element_start = element["startIndex"]
+        element_end = element["endIndex"]
+        if element_end <= start or element_start >= end:
+            kept.append(element)
+            continue
+        text = paragraph_text(element["paragraph"])
+        local_start = max(start, element_start) - element_start
+        local_end = min(end, element_end) - element_start
+        remaining = _utf16_slice(text, 0, local_start) + _utf16_slice(
+            text, local_end, docs_len(text)
+        )
+        if remaining:
+            element["paragraph"]["elements"] = [
+                {"textRun": {"content": remaining, "textStyle": {}}}
+            ]
+            kept.append(element)
+    content[:] = kept
+    _reindex(content)
+
+
+def _apply_requests(tab: dict, requests: list[dict]) -> None:
+    content = tab["documentTab"]["body"]["content"]
+    for request in requests:
+        if "insertText" in request:
+            insert = request["insertText"]
+            if not content:
+                remaining = insert["text"]
+                while remaining:
+                    newline = remaining.find("\n")
+                    chunk = remaining if newline < 0 else remaining[: newline + 1]
+                    content.append(
+                        {
+                            "paragraph": {
+                                "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
+                                "elements": [
+                                    {"textRun": {"content": chunk, "textStyle": {}}}
+                                ],
+                            }
+                        }
+                    )
+                    remaining = "" if newline < 0 else remaining[newline + 1 :]
+                _reindex(content)
+            else:
+                _insert_text(content, insert["location"]["index"], insert["text"])
+        elif "deleteContentRange" in request:
+            delete = request["deleteContentRange"]["range"]
+            _delete_range(content, delete["startIndex"], delete["endIndex"])
+        elif "updateParagraphStyle" in request:
+            update = request["updateParagraphStyle"]
+            start = update["range"]["startIndex"]
+            end = update["range"]["endIndex"]
+            fields = update.get("fields") or ""
+            style = update.get("paragraphStyle") or {}
+            _reindex(content)
+            for element in content:
+                if element["endIndex"] <= start or element["startIndex"] >= end:
+                    continue
+                current = element["paragraph"].setdefault("paragraphStyle", {})
+                for name in fields.split(","):
+                    if name and name in style:
+                        current[name] = style[name]
+        elif "updateTextStyle" in request:
+            update = request["updateTextStyle"]
+            start = update["range"]["startIndex"]
+            end = update["range"]["endIndex"]
+            _reindex(content)
+            for element in content:
+                if element["endIndex"] <= start or element["startIndex"] >= end:
+                    continue
+                _apply_text_style(
+                    element["paragraph"],
+                    element["startIndex"],
+                    start,
+                    end,
+                    update.get("textStyle") or {},
+                    update.get("fields") or "",
+                )
+        elif "createParagraphBullets" in request:
+            update = request["createParagraphBullets"]
+            start = update["range"]["startIndex"]
+            end = update["range"]["endIndex"]
+            _reindex(content)
+            for element in content:
+                if element["endIndex"] <= start or element["startIndex"] >= end:
+                    continue
+                element["paragraph"]["bullet"] = {"listId": "written", "nestingLevel": 0}
+        elif "deleteParagraphBullets" in request:
+            update = request["deleteParagraphBullets"]
+            start = update["range"]["startIndex"]
+            end = update["range"]["endIndex"]
+            _reindex(content)
+            for element in content:
+                if element["endIndex"] <= start or element["startIndex"] >= end:
+                    continue
+                element["paragraph"].pop("bullet", None)
+
+
+def _document_from_writer_passes(paragraphs, replace_requests: list[dict]) -> dict:
+    tab = {
+        "tabProperties": {"title": "Minutes", "tabId": "tab"},
+        "documentTab": {
+            "namedStyles": _named_styles_for_writer(),
+            "body": {"content": []},
+        },
+    }
+    _apply_requests(tab, replace_requests)
+    _apply_requests(tab, nesting_requests("tab", tab, paragraphs))
+    _apply_requests(tab, disc_requests("tab", tab, paragraphs))
+    _apply_requests(tab, blank_paragraph_requests("tab", tab))
+    _apply_requests(tab, strip_spilled_bullets("tab", tab))
+    return {
+        "title": "April 2026 Board Meeting Minutes 20260412",
+        "tabs": [tab],
+    }
+
+
 def _check(document: dict):
     return check_minutes_format(document, "Minutes")
 
@@ -275,7 +516,7 @@ class FormatCheckTests(unittest.TestCase):
 
     def test_each_heading_rule_fails_alone(self) -> None:
         cases = (
-            ("namedStyleType", "NORMAL_TEXT", "heading named style"),
+            ("namedStyleType", "NORMAL_TEXT", "unexpected blank"),
             ("font", 14, "heading font size"),
             ("bold", True, "heading bold"),
             ("color", BLACK, "heading color"),
@@ -488,6 +729,98 @@ class FormatCheckTests(unittest.TestCase):
         with self.assertRaises(FormatCheckError):
             check_minutes_format(clean_document(), "Missing")
 
+    def test_omitted_zero_magnitude_is_zero_spacing(self) -> None:
+        document = clean_document()
+        heading = next(
+            item
+            for item in _minutes_paragraphs(document)
+            if (item["paragraph"].get("paragraphStyle") or {}).get("namedStyleType")
+            == "HEADING_3"
+        )
+        heading["paragraph"]["paragraphStyle"]["spaceAbove"] = {"unit": "PT"}
+        heading["paragraph"]["paragraphStyle"]["spaceBelow"] = {"unit": "PT"}
+        report = _check(document)
+        self.assertEqual(report.findings, [])
+        self.assertFalse(
+            any("heading space" in item for item in report.could_not_check),
+            report.could_not_check,
+        )
+
+    def test_blank_after_heading_is_not_reported_as_a_missing_heading(self) -> None:
+        document = clean_document()
+        paragraphs = _minutes_paragraphs(document)
+        heading_at = next(
+            i
+            for i, item in enumerate(paragraphs)
+            if (item["paragraph"].get("paragraphStyle") or {}).get("namedStyleType")
+            == "HEADING_3"
+        )
+        paragraphs.insert(heading_at + 1, _blank())
+        report = _check(document)
+        joined = "\n".join(report.findings)
+        self.assertIn("empty paragraph after heading", joined)
+        self.assertNotIn("expected HEADING_3", joined)
+        self.assertEqual(
+            sum("empty paragraph after heading" in finding for finding in report.findings),
+            1,
+        )
+        self.assertFalse(any("unexpected blank" in finding for finding in report.findings))
+
+        attendance = clean_document()
+        paragraphs = _minutes_paragraphs(attendance)
+        paragraphs.insert(2, _blank())
+        report = _check(attendance)
+        joined = "\n".join(report.findings)
+        self.assertNotIn("In attendance:", joined)
+        self.assertNotIn("expected HEADING_3", joined)
+
+        unexpected = clean_document()
+        paragraphs = _minutes_paragraphs(unexpected)
+        bullet_at = next(
+            i
+            for i, item in enumerate(paragraphs)
+            if item["paragraph"].get("bullet", {}).get("listId") == "body"
+        )
+        paragraphs.insert(bullet_at, _blank())
+        report = _check(unexpected)
+        self.assertTrue(
+            any("unexpected blank" in finding for finding in report.findings),
+            report.findings,
+        )
+        self.assertFalse(
+            any("expected HEADING_3" in finding for finding in report.findings)
+        )
+
+    def test_nested_minutes_tab_is_the_same_tab_the_writer_finds(self) -> None:
+        child = clean_document()
+        child_tab = child["tabs"][1]
+        heading = next(
+            item
+            for item in child_tab["documentTab"]["body"]["content"]
+            if (item["paragraph"].get("paragraphStyle") or {}).get("namedStyleType")
+            == "HEADING_3"
+        )
+        heading["paragraph"]["elements"][0]["textRun"]["textStyle"]["fontSize"] = _pt(14)
+        document = {
+            "title": child["title"],
+            "tabs": [
+                {
+                    "tabProperties": {"title": "Notes", "tabId": "tab-notes"},
+                    "documentTab": child["tabs"][0]["documentTab"],
+                    "childTabs": [child_tab],
+                },
+                {
+                    "tabProperties": {"title": "Minutes", "tabId": "tab-top"},
+                    "documentTab": clean_document()["tabs"][1]["documentTab"],
+                },
+            ],
+        }
+        report = _check(document)
+        self.assertTrue(
+            any("heading font size" in finding and "14pt" in finding for finding in report.findings),
+            report.findings,
+        )
+
     def test_writer_requests_and_rendered_output_agree(self) -> None:
         document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
         paragraphs = document_to_paragraphs(document)
@@ -511,45 +844,8 @@ class FormatCheckTests(unittest.TestCase):
         self.assertTrue(heading_paragraphs)
         self.assertEqual(heading_paragraphs[0], HEADING_PARAGRAPH_STYLE)
 
-        rendered = []
-        for paragraph in paragraphs:
-            if paragraph.kind == "blank":
-                rendered.append(_blank())
-            elif paragraph.kind == "h3":
-                rendered.append(_heading(paragraph.text))
-            elif paragraph.kind == "date" and paragraph.text == "In attendance:":
-                rendered.append(_paragraph(paragraph.text, size=12))
-            elif paragraph.kind == "date":
-                rendered.append(_paragraph(paragraph.text, size=12))
-            elif paragraph.kind == "title":
-                rendered.append(_paragraph(paragraph.text.replace("\v", " "), size=14, bold=True))
-            elif paragraph.kind == "bullet" and paragraph.text.split(":")[0] in {
-                "Officers",
-                "Trustees",
-                "Not in attendance",
-                "Others",
-            }:
-                label, names = paragraph.text.split(": ", 1)
-                rendered.append(_attendance_bullet(label, names))
-            elif paragraph.kind == "motion":
-                rendered.append(
-                    _paragraph(
-                        paragraph.text,
-                        space_below=12,
-                        indent_start=0,
-                        indent_first=0,
-                        indent_end=30,
-                    )
-                )
-            elif paragraph.kind == "presenter":
-                rendered.append(_paragraph(paragraph.text, size=11))
-            elif paragraph.kind == "normal":
-                rendered.append(_paragraph(paragraph.text, size=11, space_below=12))
-            else:
-                rendered.append(
-                    _paragraph(paragraph.text, size=11, bullet={"listId": "body"})
-                )
-        report = _check(clean_document(rendered))
+        rendered = _document_from_writer_passes(paragraphs, reqs)
+        report = _check(rendered)
         self.assertEqual(report.findings, [], report.findings)
 
 

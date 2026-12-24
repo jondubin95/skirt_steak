@@ -416,6 +416,10 @@ class InstructionTextTests(unittest.TestCase):
         step = skill.split("<!-- step-8 -->", 1)[1].split("<!-- step-9 -->", 1)[0]
         self.assertIn("--replace` together with `--write`", step)
         self.assertIn("pass 1 has replaced the tab", step)
+        self.assertIn(
+            "That check does not cover italic, underline, or motion bold; check those yourself.",
+            skill,
+        )
         self.assertNotIn("before Google accepts it", skill)
         self.assertNotIn("browser", write_tab.REAUTH_MESSAGE.casefold())
         self.assertIn("sign-in prompt where it is shown", write_tab.REAUTH_MESSAGE)
@@ -632,6 +636,33 @@ class FormatCheckCliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("could not check", out.getvalue())
         self.assertNotIn("every listed rule could be checked", out.getvalue())
+
+    def test_standalone_check_format_exits_nonzero_when_not_verified(self) -> None:
+        class FailRead(FakeDocs):
+            def get_document(self, document_id: str) -> dict:
+                raise RuntimeError("re-read failed")
+
+        client = FailRead(_doc())
+        originals = self._patch_client(client)
+        try:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = write_tab.main(
+                    [
+                        "--check-format",
+                        "--document-id",
+                        "doc",
+                        "--expected-document-title",
+                        DOCUMENT_TITLE,
+                        "--output-tab",
+                        "Test",
+                    ]
+                )
+        finally:
+            self._restore_client(originals)
+        self.assertNotEqual(code, 0)
+        self.assertIn("format was not verified", out.getvalue())
+        self.assertEqual(client.updates, [])
 
 
 if __name__ == "__main__":

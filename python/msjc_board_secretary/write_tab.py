@@ -23,6 +23,8 @@ from msjc_board_secretary.builder import (  # noqa: E402
     blank_paragraph_requests,
     disc_requests,
     document_to_paragraphs,
+    find_tab_by_title,
+    flatten_tabs,
     nesting_requests,
     preflight_paragraphs,
     requests_for_replace,
@@ -77,21 +79,13 @@ def input_is_private(path: Path, repo_root: Path = REPO_ROOT) -> bool:
     return False
 
 
-def flatten_tabs(tabs: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
-    out: list[dict[str, Any]] = []
-    for tab in tabs or []:
-        out.append(tab)
-        out.extend(flatten_tabs(tab.get("childTabs")))
-    return out
-
-
 def find_tab(tabs: list[dict[str, Any]], title: str) -> dict[str, Any]:
-    wanted = title.strip().lower()
-    for tab in tabs:
-        props = tab.get("tabProperties") or {}
-        if (props.get("title") or "").strip().lower() == wanted:
-            return tab
-    titles = [(t.get("tabProperties") or {}).get("title") for t in tabs]
+    found = find_tab_by_title(tabs, title)
+    if found is not None:
+        return found
+    titles = [
+        (tab.get("tabProperties") or {}).get("title") for tab in flatten_tabs(tabs)
+    ]
     raise WriteGuardError(f"Tab {title!r} not found. Available: {titles}")
 
 
@@ -229,15 +223,19 @@ def requests_for_pass(
     raise WriteGuardError(f"unknown pass {name}")
 
 
-def dry_run_summary(document: MinutesDocument) -> dict[str, Any]:
+def dry_run_summary(
+    document: MinutesDocument, warnings: tuple[str, ...] | None = None
+) -> dict[str, Any]:
     paragraphs = document_to_paragraphs(document)
     preflight_paragraphs(paragraphs)
     reqs = requests_for_replace("dry-run", 2, paragraphs)
+    if warnings is None:
+        warnings = draft_check_warnings(document)
     return {
         "mode": "dry-run",
         "paragraphs": len(paragraphs),
         "pass1Requests": len(reqs),
-        "draftCheckWarnings": list(draft_check_warnings(document)),
+        "draftCheckWarnings": list(warnings),
     }
 
 
@@ -246,7 +244,7 @@ def _reload_output_tab(
 ) -> tuple[dict[str, Any], dict[str, Any], str]:
     doc = client.get_document(document_id)
     revision = str(doc.get("revisionId") or "")
-    tab = find_tab(flatten_tabs(doc.get("tabs")), output_tab)
+    tab = find_tab(doc.get("tabs") or [], output_tab)
     return doc, tab, revision
 
 
@@ -262,7 +260,7 @@ def perform_write(
     paragraphs = document_to_paragraphs(document)
     preflight_paragraphs(paragraphs)
     doc = client.get_document(document_id)
-    tabs = flatten_tabs(doc.get("tabs"))
+    tabs = doc.get("tabs") or []
     source = find_tab(tabs, input_tab)
     target = find_tab(tabs, output_tab)
     validate_write_guards(
@@ -358,7 +356,7 @@ def perform_replace(
     if not find_text or find_text == replacement:
         raise WriteGuardError("replace needs two different strings")
     doc = client.get_document(document_id)
-    target = find_tab(flatten_tabs(doc.get("tabs")), output_tab)
+    target = find_tab(doc.get("tabs") or [], output_tab)
     revision = str(doc.get("revisionId") or "")
     validate_target_identity(
         actual_title=str(doc.get("title") or ""),
@@ -396,7 +394,7 @@ def report_format_check(
     expected_title: str,
     output_tab: str,
     output_stream: TextIO,
-) -> None:
+) -> bool:
     """Re-read the output tab and print format departures. Never writes."""
     try:
         doc = client.get_document(document_id)
@@ -406,15 +404,12 @@ def report_format_check(
                 f"document title {actual_title!r} does not match expected {expected_title!r}"
             )
         report = check_minutes_format(doc, output_tab)
-    except (FormatCheckError, WriteGuardError, OSError, ValueError, KeyError, TypeError) as exc:
-        print(f"format was not verified: {exc}", file=output_stream)
-        return
     except Exception as exc:  # noqa: BLE001
-        # A Docs read can fail with a client error that is not one of the types above.
-        # The write already succeeded; say the format was not verified instead of staying silent.
+        # Docs client errors are not a fixed set. Report that the format was not verified.
         print(f"format was not verified: {exc}", file=output_stream)
-        return
+        return False
     print(report.render(), file=output_stream)
+    return True
 
 
 def _load_document(path: Path) -> MinutesDocument:
@@ -479,14 +474,14 @@ def main(argv: list[str] | None = None) -> int:
         _require_flags(args, _REPLACE_FLAGS, "check format")
         creds = load_credentials(Path(args.creds), Path(args.token))
         client = GoogleDocsClient(build_docs_service(creds))
-        report_format_check(
+        verified = report_format_check(
             client,
             document_id=args.document_id,
             expected_title=args.expected_document_title,
             output_tab=args.output_tab,
             output_stream=sys.stdout,
         )
-        return 0
+        return 0 if verified else 1
 
     if args.replace:
         if args.input:
@@ -542,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("refusing the minutes: " + "; ".join(reasons))
     warnings = draft_check_warnings(document)
     if not args.write:
-        print(json.dumps(dry_run_summary(document), indent=2))
+        print(json.dumps(dry_run_summary(document, warnings), indent=2))
         return 0
     for warning in warnings:
         print("draft check warning: " + warning, file=sys.stderr)

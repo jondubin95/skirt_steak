@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from .builder import find_tab_by_title, paragraph_text
 from .format_spec import (
     ATTENDANCE_FONT_SIZE_PT,
     ATTENDANCE_LABEL,
@@ -73,15 +74,10 @@ class FormatCheckError(ValueError):
 def _tab_document(document: dict[str, Any], output_tab: str) -> dict[str, Any]:
     tabs = document.get("tabs")
     if tabs:
-        wanted = output_tab.strip().lower()
-        stack = list(tabs)
-        while stack:
-            tab = stack.pop(0)
-            title = str((tab.get("tabProperties") or {}).get("title") or "")
-            if title.strip().lower() == wanted:
-                return tab.get("documentTab") or {}
-            stack.extend(tab.get("childTabs") or [])
-        raise FormatCheckError(f"output tab {output_tab!r} was not in the document read")
+        tab = find_tab_by_title(tabs, output_tab)
+        if tab is None:
+            raise FormatCheckError(f"output tab {output_tab!r} was not in the document read")
+        return tab.get("documentTab") or {}
     body = document.get("body")
     if body:
         return document
@@ -98,13 +94,15 @@ def _named_styles(document_tab: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def _dimension_pt(value: Any) -> float | None:
-    if not isinstance(value, dict) or "magnitude" not in value:
+    if not isinstance(value, dict):
         return None
-    magnitude = float(value["magnitude"])
     unit = value.get("unit") or "PT"
-    if unit == "PT":
-        return magnitude
-    return None
+    if unit != "PT":
+        return None
+    # Docs omits a zero magnitude. A PT dimension with no magnitude is 0.
+    if "magnitude" not in value:
+        return 0.0
+    return float(value["magnitude"])
 
 
 def _near(actual: float, expected: float, tolerance: float = FONT_SIZE_TOLERANCE_PT) -> bool:
@@ -120,13 +118,6 @@ def _rgb(color: Any) -> tuple[float, float, float] | None:
         float(rgb.get("green") or 0),
         float(rgb.get("blue") or 0),
     )
-
-
-def _paragraph_text(paragraph: dict[str, Any]) -> str:
-    chunks = []
-    for element in paragraph.get("elements") or []:
-        chunks.append((element.get("textRun") or {}).get("content") or "")
-    return "".join(chunks).rstrip("\n")
 
 
 def _runs(paragraph: dict[str, Any]) -> list[dict[str, Any]]:
@@ -175,6 +166,40 @@ def _resolved_text_value(
     return None, "missing"
 
 
+def _resolved_bold(run_style: dict[str, Any], named_text: dict[str, Any]) -> bool:
+    bold_value, bold_source = _resolved_text_value(run_style, named_text, "bold")
+    if bold_source == "missing":
+        return False
+    return bool(bold_value)
+
+
+def _check_run_font_size(
+    report: FormatReport,
+    index: int,
+    text: str,
+    runs: list[dict[str, Any]],
+    named_text: dict[str, Any],
+    expected: float,
+    rule: str,
+) -> None:
+    if not runs:
+        report.could_not_check.append(f"{_label(index, text)}: {rule}")
+        return
+    for run in runs:
+        size_value, size_source = _resolved_text_value(
+            run.get("textStyle") or {}, named_text, "fontSize"
+        )
+        size = _dimension_pt(size_value) if isinstance(size_value, dict) else None
+        if size is None:
+            report.could_not_check.append(
+                f"{_label(index, text)}: {rule} ({size_source})"
+            )
+        elif not _near(size, expected):
+            report.findings.append(
+                _finding(index, text, rule, f"{expected:g}pt", f"{size:g}pt")
+            )
+
+
 def _label(index: int, text: str) -> str:
     shown = text.strip() or "(empty paragraph)"
     if len(shown) > 60:
@@ -215,7 +240,7 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
 
     parsed: list[dict[str, Any]] = []
     for paragraph in paragraphs:
-        text = _paragraph_text(paragraph)
+        text = paragraph_text(paragraph).rstrip("\n")
         parsed.append(
             {
                 "text": text,
@@ -223,13 +248,12 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
                 "style": paragraph.get("paragraphStyle") or {},
                 "bullet": paragraph.get("bullet"),
                 "runs": _runs(paragraph),
-                "raw": paragraph,
             }
         )
 
     attendance_indexes = _attendance_indexes(parsed)
     heading_seen = False
-    glyph_flag = {"value": False}
+    reported_missing_glyph = False
     body_started = False
 
     for index, item in enumerate(parsed):
@@ -241,33 +265,36 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
             body_started = True
 
         if (
-            index > 0
+            body_started
+            and index > 0
             and parsed[index - 1]["empty"]
             and not item["empty"]
             and named_type != HEADING_NAMED_STYLE
+            and text.strip() != ATTENDANCE_LABEL
             and not _is_motion(text)
             and not _is_presenter(text)
+            and not _blank_after_heading_or_presenter(parsed, index)
         ):
             report.findings.append(
                 _finding(
                     index,
                     text,
-                    "heading named style",
-                    HEADING_NAMED_STYLE,
-                    named_type,
+                    "unexpected blank",
+                    "none",
+                    "1",
                 )
             )
 
         if named_type == HEADING_NAMED_STYLE:
             heading_seen = True
-            _check_heading(
+            reported_missing_glyph = _check_heading(
                 report,
                 index,
                 item,
                 named_paragraph,
                 named_text,
                 lists,
-                glyph_flag,
+                reported_missing_glyph,
             )
             _check_blank_before_heading(report, parsed, index)
             _check_no_blank_after(report, parsed, index, "heading")
@@ -287,7 +314,7 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
 
         if _is_presenter(text):
             _check_body_size(report, index, item, named_text, "presenter")
-            _check_presenter_blank(report, parsed, index)
+            _check_no_blank_after(report, parsed, index, "presenter")
             continue
 
         _check_body_size(report, index, item, named_text, "body")
@@ -296,7 +323,8 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
 
     if not heading_seen:
         report.findings.append(
-            "document: heading named style: expected at least one HEADING_3, actual none"
+            "document: heading named style: expected at least one "
+            f"{HEADING_NAMED_STYLE}, actual none"
         )
     return report
 
@@ -324,6 +352,16 @@ def _attendance_indexes(parsed: list[dict[str, Any]]) -> set[int]:
     return indexes
 
 
+def _blank_after_heading_or_presenter(
+    parsed: list[dict[str, Any]], index: int
+) -> bool:
+    previous = _previous_nonempty(parsed, index)
+    if previous is None:
+        return False
+    previous_style = previous["style"].get("namedStyleType") or "NORMAL_TEXT"
+    return previous_style == HEADING_NAMED_STYLE or _is_presenter(previous["text"])
+
+
 def _check_heading(
     report: FormatReport,
     index: int,
@@ -331,8 +369,8 @@ def _check_heading(
     named_paragraph: dict[str, Any],
     named_text: dict[str, Any],
     lists: dict[str, Any],
-    glyph_flag: dict[str, bool],
-) -> None:
+    reported_missing_glyph: bool,
+) -> bool:
     text = item["text"]
     style = item["style"]
     for field_name, expected, rule in (
@@ -354,29 +392,19 @@ def _check_heading(
     runs = item["runs"]
     if not runs:
         report.could_not_check.append(f"{_label(index, text)}: heading text style")
+    else:
+        _check_run_font_size(
+            report,
+            index,
+            text,
+            runs,
+            named_text,
+            HEADING_FONT_SIZE_PT,
+            "heading font size",
+        )
     for run in runs:
         run_style = run.get("textStyle") or {}
-        size_value, size_source = _resolved_text_value(run_style, named_text, "fontSize")
-        size = _dimension_pt(size_value) if isinstance(size_value, dict) else None
-        if size is None:
-            report.could_not_check.append(
-                f"{_label(index, text)}: heading font size ({size_source})"
-            )
-        elif not _near(size, HEADING_FONT_SIZE_PT):
-            report.findings.append(
-                _finding(
-                    index,
-                    text,
-                    "heading font size",
-                    f"{HEADING_FONT_SIZE_PT:g}pt",
-                    f"{size:g}pt",
-                )
-            )
-        bold_value, bold_source = _resolved_text_value(run_style, named_text, "bold")
-        if bold_source == "missing":
-            bold = False
-        else:
-            bold = bool(bold_value)
+        bold = _resolved_bold(run_style, named_text)
         if bold != HEADING_BOLD:
             report.findings.append(
                 _finding(index, text, "heading bold", str(HEADING_BOLD), str(bold))
@@ -402,11 +430,11 @@ def _check_heading(
 
     glyph_bold = _glyph_bold(item, lists)
     if glyph_bold is None:
-        if not glyph_flag["value"]:
+        if not reported_missing_glyph:
             report.could_not_check.append(
                 "heading glyph bold, because the API read had no bullet or list text style"
             )
-            glyph_flag["value"] = True
+            reported_missing_glyph = True
     elif glyph_bold != HEADING_GLYPH_BOLD:
         report.findings.append(
             _finding(
@@ -417,6 +445,7 @@ def _check_heading(
                 str(glyph_bold),
             )
         )
+    return reported_missing_glyph
 
 
 def _glyph_bold(item: dict[str, Any], lists: dict[str, Any]) -> bool | None:
@@ -503,12 +532,6 @@ def _blank_then_heading(parsed: list[dict[str, Any]], blank_index: int) -> bool:
     return (parsed[cursor]["style"].get("namedStyleType") or "") == HEADING_NAMED_STYLE
 
 
-def _check_presenter_blank(
-    report: FormatReport, parsed: list[dict[str, Any]], index: int
-) -> None:
-    _check_no_blank_after(report, parsed, index, "presenter")
-
-
 def _check_attendance(
     report: FormatReport,
     index: int,
@@ -517,33 +540,17 @@ def _check_attendance(
 ) -> None:
     text = item["text"]
     runs = item["runs"]
-    if not runs:
-        report.could_not_check.append(f"{_label(index, text)}: attendance font size")
-        return
-    for run in runs:
-        run_style = run.get("textStyle") or {}
-        size_value, size_source = _resolved_text_value(run_style, named_text, "fontSize")
-        size = _dimension_pt(size_value) if isinstance(size_value, dict) else None
-        if size is None:
-            report.could_not_check.append(
-                f"{_label(index, text)}: attendance font size ({size_source})"
-            )
-        elif not _near(size, ATTENDANCE_FONT_SIZE_PT):
-            report.findings.append(
-                _finding(
-                    index,
-                    text,
-                    "attendance font size",
-                    f"{ATTENDANCE_FONT_SIZE_PT:g}pt",
-                    f"{size:g}pt",
-                )
-            )
-    if item["bullet"] is not None and ":" in text:
-        label_run = runs[0]
-        bold_value, bold_source = _resolved_text_value(
-            label_run.get("textStyle") or {}, named_text, "bold"
-        )
-        bold = False if bold_source == "missing" else bool(bold_value)
+    _check_run_font_size(
+        report,
+        index,
+        text,
+        runs,
+        named_text,
+        ATTENDANCE_FONT_SIZE_PT,
+        "attendance font size",
+    )
+    if item["bullet"] is not None and ":" in text and runs:
+        bold = _resolved_bold(runs[0].get("textStyle") or {}, named_text)
         if not bold:
             report.findings.append(
                 _finding(index, text, "attendance category bold", "True", "False")
@@ -557,30 +564,15 @@ def _check_body_size(
     named_text: dict[str, Any],
     kind: str,
 ) -> None:
-    text = item["text"]
-    runs = item["runs"]
-    if not runs:
-        report.could_not_check.append(f"{_label(index, text)}: {kind} font size")
-        return
-    for run in runs:
-        size_value, size_source = _resolved_text_value(
-            run.get("textStyle") or {}, named_text, "fontSize"
-        )
-        size = _dimension_pt(size_value) if isinstance(size_value, dict) else None
-        if size is None:
-            report.could_not_check.append(
-                f"{_label(index, text)}: {kind} font size ({size_source})"
-            )
-        elif not _near(size, BODY_FONT_SIZE_PT):
-            report.findings.append(
-                _finding(
-                    index,
-                    text,
-                    f"{kind} font size",
-                    f"{BODY_FONT_SIZE_PT:g}pt",
-                    f"{size:g}pt",
-                )
-            )
+    _check_run_font_size(
+        report,
+        index,
+        item["text"],
+        item["runs"],
+        named_text,
+        BODY_FONT_SIZE_PT,
+        f"{kind} font size",
+    )
 
 
 def _check_motion(

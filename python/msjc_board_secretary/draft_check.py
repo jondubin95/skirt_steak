@@ -10,7 +10,9 @@ import re
 
 from .schema import (
     MinutesDocument,
+    _item_strings,
     _speaking_credit,
+    discussion_texts,
     motion_has_recorded_disposition,
 )
 
@@ -45,40 +47,67 @@ _SKELETON_PATTERNS = (
     re.compile(r"Full board \(unassigned\)", re.IGNORECASE),
     re.compile(r"^Delivered by\s*$", re.IGNORECASE),
 )
-# Two or more capitalized tokens. A single first name is too easy to
+# Name tokens stop at a sentence period. A single capital plus a period is an
+# initial, and Jr./Sr. keep their period. A single first name is too easy to
 # confuse with ordinary words, so this check prefers to miss that case.
-_MULTI_WORD_NAME = re.compile(
-    r"\b((?:[A-Z][A-Za-z'.-]*)(?:\s+[A-Z][A-Za-z'.-]*)+)\b"
+_NAME_TOKEN = r"(?:[A-Z]\.|Jr\.|Sr\.|Jr|Sr|[A-Z][A-Za-z'-]*)"
+_MULTI_WORD_NAME = re.compile(_NAME_TOKEN + r"(?:\s+" + _NAME_TOKEN + r")+")
+_LEADING_FILLER_OR_TITLE = frozenset(
+    {
+        "a",
+        "afterwards",
+        "afterward",
+        "also",
+        "an",
+        "cantor",
+        "chair",
+        "chairman",
+        "chairwoman",
+        "dr",
+        "father",
+        "finally",
+        "however",
+        "imam",
+        "later",
+        "meanwhile",
+        "miss",
+        "mr",
+        "mrs",
+        "ms",
+        "pastor",
+        "president",
+        "rabbi",
+        "rev",
+        "reverend",
+        "secretary",
+        "sister",
+        "then",
+        "the",
+        "therefore",
+        "today",
+        "tomorrow",
+        "tonight",
+        "treasurer",
+        "yesterday",
+    }
 )
+_ORGANIZATION_TOKENS = frozenset({"board", "committee", "council"})
 _LOADED_WORD = re.compile(
     r"\b(?:" + "|".join(re.escape(word) for word in LOADED_OR_SLANG_WORDS) + r")\b",
     re.IGNORECASE,
 )
-_DISCUSSION_KINDS = frozenset({"presenter", "bullet", "paragraph", "motion"})
 
 
 def _normalize_name(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
-def _item_strings(document: MinutesDocument) -> list[tuple[str, str]]:
+def _document_item_strings(document: MinutesDocument) -> list[tuple[str, str]]:
     found: list[tuple[str, str]] = []
     for index, item in enumerate(document.items):
         where = f"items[{index}]"
-        for label, value in (
-            ("date", item.date),
-            ("organization", item.organization),
-            ("title", item.title),
-            ("label", item.label),
-            ("text", item.text),
-            ("body", item.body),
-        ):
-            if value:
-                found.append((f"{where} {label}", value))
-        for group in item.groups:
-            found.append((f"{where} category", group.category))
-            found.extend((f"{where} name", name) for name in group.names)
-        found.extend((f"{where} name", name) for name in item.names)
+        for label, value in _item_strings(item):
+            found.append((f"{where} {label}", value))
     return found
 
 
@@ -97,20 +126,25 @@ def _attendance_names(document: MinutesDocument) -> frozenset[str] | None:
     return frozenset(_normalize_name(name) for name in names)
 
 
-def _discussion_texts(document: MinutesDocument) -> list[tuple[str, str]]:
-    found: list[tuple[str, str]] = []
-    for index, item in enumerate(document.items):
-        if item.kind not in _DISCUSSION_KINDS:
-            continue
-        text = item.body if item.kind == "motion" else item.text
-        if text:
-            found.append((f"items[{index}]", text))
-    return found
+def _token_key(token: str) -> str:
+    return token.rstrip(".").casefold()
+
+
+def _speaker_name(raw: str) -> str | None:
+    """Drop leading titles and filler. Skip committee and board names."""
+    tokens = raw.split()
+    while tokens and _token_key(tokens[0]) in _LEADING_FILLER_OR_TITLE:
+        tokens = tokens[1:]
+    if len(tokens) < 2:
+        return None
+    if any(_token_key(token) in _ORGANIZATION_TOKENS for token in tokens):
+        return None
+    return " ".join(tokens)
 
 
 def _skeleton_warnings(document: MinutesDocument) -> list[str]:
     warnings: list[str] = []
-    for location, value in _item_strings(document):
+    for location, value in _document_item_strings(document):
         for pattern in _SKELETON_PATTERNS:
             if pattern.search(value):
                 warnings.append(f"leftover skeleton text in {location}: {value!r}")
@@ -137,13 +171,20 @@ def _unlisted_speaker_warnings(document: MinutesDocument) -> list[str]:
         return []
     warnings: list[str] = []
     seen: set[str] = set()
-    for location, text in _discussion_texts(document):
+    for location, text in discussion_texts(document):
         for match in _MULTI_WORD_NAME.finditer(text):
-            name = match.group(1)
+            raw = match.group(0)
+            if _normalize_name(raw) in attendance:
+                continue
+            name = _speaker_name(raw)
+            if name is None:
+                continue
             key = _normalize_name(name)
             if key in attendance or key in seen:
                 continue
-            if not _speaking_credit(name, text):
+            if not (
+                _speaking_credit(name, text) or _speaking_credit(raw, text)
+            ):
                 continue
             seen.add(key)
             warnings.append(
@@ -155,7 +196,7 @@ def _unlisted_speaker_warnings(document: MinutesDocument) -> list[str]:
 
 def _loaded_word_warnings(document: MinutesDocument) -> list[str]:
     warnings: list[str] = []
-    for location, text in _discussion_texts(document):
+    for location, text in discussion_texts(document):
         for match in _LOADED_WORD.finditer(text):
             warnings.append(
                 f"{location} contains loaded or slangy word {match.group(0)!r}"
