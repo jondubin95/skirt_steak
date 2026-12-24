@@ -16,7 +16,7 @@ From the repo root:
 python python/msjc_board_secretary/write_tab.py --input path/to/minutes.json
 ```
 
-That is a dry-run. It prints paragraph and pass-1 request counts and does not load credentials or call Google.
+That is a dry-run. It prints paragraph and pass-1 request counts, plus `draftCheckWarnings`, and does not load credentials or call Google. Those warnings cover leftover skeleton text such as `TBD`, a motion with no recorded outcome, a multi-word name credited with speaking who is not on the attendance list, and a short list of loaded or slangy words. Warnings never block a write. Empty or wrong attendance labels, `___` and `XXX` placeholders, and an absent person credited with speaking are already refused before the dry-run.
 
 A write also needs all of:
 
@@ -27,7 +27,7 @@ A write also needs all of:
 - `--confirmed-document-title` and `--confirmed-output-tab`, equal to that document title and that output tab, unless the person types both at the prompt
 - input JSON under `Sensitive/` or outside the repo
 
-Before a dry-run or a write, the script refuses an absent person credited with a speaking part (the whole name only; mentioning them is allowed), a `___` or `XXX` placeholder, an attendance label other than `In attendance:`, a presenter line that is not `Presented by <name>.`, a markdown or Roman heading in a section title, or closing sections other than Old Business, New Business, and Adjournment. An empty closing section is the paragraph `None.` exactly. A whitespace near-miss is refused. The check does not guess what the meeting will discuss.
+Before a dry-run or a write, the script refuses an absent person credited with a speaking part (the whole name only; mentioning them is allowed), a `___` or `XXX` placeholder, an attendance label other than `In attendance:`, a presenter line that is not `Presented by <name>.`, a markdown or Roman heading in a section title, or closing sections other than Old Business, New Business, and Adjournment. An empty attendance label fails the JSON load. An empty closing section is the paragraph `None.` exactly. A whitespace near-miss is refused. The check does not guess what the meeting will discuss. Draft-check warnings print on the dry-run and, on a write, on stderr. They do not refuse the write.
 
 Every `batchUpdate` sends `writeControl.requiredRevisionId` from the preceding read. If pass 1 succeeds and a later pass fails, re-run the same command. Pass 1 replaces the output tab, so the retry rebuilds it.
 

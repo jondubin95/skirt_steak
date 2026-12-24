@@ -238,6 +238,11 @@ def motion_verdict_is_earned(body: str, verdict: str | None = None) -> bool:
     return motion_passes_is_earned(body) or motion_fails_is_earned(body)
 
 
+def motion_has_recorded_disposition(body: str) -> bool:
+    """True when the body records adoption, a lost vote, or a no-second death."""
+    return motion_verdict_is_earned(body) or _has_no_second_disposition(body)
+
+
 def _reject_unknown(obj: dict[str, Any], allowed: frozenset[str], label: str) -> None:
     extra = set(obj) - allowed
     if extra:

@@ -168,6 +168,49 @@ class WriteGuardTests(unittest.TestCase):
             payload = json.loads(buf.getvalue())
             self.assertEqual(payload["mode"], "dry-run")
             self.assertGreater(payload["pass1Requests"], 0)
+            self.assertEqual(payload["draftCheckWarnings"], [])
+
+    def test_draft_check_warning_does_not_block_dry_run_or_write(self) -> None:
+        raw = json.loads(SAMPLE.read_text(encoding="utf-8"))
+        hall = next(
+            item
+            for item in raw["items"]
+            if item.get("kind") == "bullet" and item.get("text", "").startswith("Jordan Hale")
+        )
+        hall["text"] = "Jordan Hale said the hall rental is TBD."
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "minutes.json"
+            path.write_text(json.dumps(raw), encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = write_tab.main(["--input", str(path)])
+            self.assertEqual(code, 0)
+            payload = json.loads(buf.getvalue())
+            self.assertEqual(payload["mode"], "dry-run")
+            self.assertTrue(
+                any("TBD" in warning for warning in payload["draftCheckWarnings"])
+            )
+
+            def reached(*_args, **_kwargs):
+                raise SystemExit("credentials reached")
+
+            with block_credentials(reached) as called:
+                err = io.StringIO()
+                with redirect_stderr(err):
+                    with self.assertRaises(SystemExit) as caught:
+                        write_tab.main(
+                            write_argv(
+                                path,
+                                "--confirmed-document-title",
+                                DOCUMENT_TITLE,
+                                "--confirmed-output-tab",
+                                "Test",
+                            )
+                        )
+                self.assertEqual(str(caught.exception), "credentials reached")
+                self.assertIn("draft check warning:", err.getvalue())
+                self.assertIn("TBD", err.getvalue())
+                self.assertEqual(called["creds"], 1)
 
     def test_absent_speaker_refuses_write_before_credentials(self) -> None:
         raw = json.loads(SAMPLE.read_text(encoding="utf-8"))

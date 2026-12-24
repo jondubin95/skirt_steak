@@ -40,7 +40,7 @@ Do not leave a section heading as only the raw `HEADING_3` named style. The writ
 Notes are a transcript. Minutes are one bullet per point.
 
 - Level 0 is a short topic label (`Hall rental`, `Volunteer schedule`), not a sentence.
-- Level 1 states the outcome and keeps the roster name of anyone the notes credit. Merge only consecutive turns by the same person, or turns that state the same outcome, into one sentence that still names them.
+- Level 1 states the outcome and keeps the roster name of anyone the notes credit. Merge only consecutive turns by the same person, or turns that state the same outcome, into one sentence that still names them. Use neutral, professional language; keep the substance and who took the position.
 - A line with no speaker stays unattributed. Do not collapse several people's distinct positions into one nameless bullet.
 - Drop placeholder lines. Do not write a bullet that says the notes omitted something.
 - Nesting: see SKILL.md, Minutes voice and structure.

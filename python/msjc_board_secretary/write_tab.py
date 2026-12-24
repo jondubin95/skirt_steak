@@ -28,6 +28,7 @@ from msjc_board_secretary.builder import (  # noqa: E402
     requests_for_replace,
     strip_spilled_bullets,
 )
+from msjc_board_secretary.draft_check import draft_check_warnings  # noqa: E402
 from msjc_board_secretary.schema import (  # noqa: E402
     MinutesDocument,
     WriteGuardError,
@@ -232,6 +233,7 @@ def dry_run_summary(document: MinutesDocument) -> dict[str, Any]:
         "mode": "dry-run",
         "paragraphs": len(paragraphs),
         "pass1Requests": len(reqs),
+        "draftCheckWarnings": list(draft_check_warnings(document)),
     }
 
 
@@ -479,9 +481,12 @@ def main(argv: list[str] | None = None) -> int:
     reasons.extend(minutes_shape_errors(document))
     if reasons:
         raise SystemExit("refusing the minutes: " + "; ".join(reasons))
+    warnings = draft_check_warnings(document)
     if not args.write:
         print(json.dumps(dry_run_summary(document), indent=2))
         return 0
+    for warning in warnings:
+        print("draft check warning: " + warning, file=sys.stderr)
 
     _require_flags(args, _FULL_WRITE_FLAGS, "write")
     source = Path(args.input)
