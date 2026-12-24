@@ -2,13 +2,15 @@
 
 Use when the user asks to set up the doc for this month's board meeting minutes: a blank fill-in skeleton from the agenda in the chat, using last month's minutes as the format.
 
+This workflow prepares a blank meeting skeleton. It is not completed-minutes formatting. The guarded writer refuses skeleton placeholders such as `___`, `TBD`, and `Full board (unassigned)`, so this setup edits the Minutes tab in place. Do not send that skeleton through `write_tab.py`. Completed minutes still use the writer in SKILL.md.
+
 # Purpose
 Before each monthly board meeting, turn a copy of last month's minutes into a blank skeleton the user fills in live. Never write meeting content for them.
 
 # Steps
 1. Find the agenda. Read the officers WhatsApp chat (read-only, via computerUse on the box browser) for the agenda list, ordering requests, who can't attend, who will be late, and any voting items such as bonuses or amendments. Also check the board chat. Read only. Never type in or send to any chat. Be careful in the sidebar search: type only into the search box.
 2. Find the target doc. Usually a copy of last month's minutes named "<Month> <Year> Board Meeting Minutes <YYYYMMDD>" in Drive. If none exists, ask whether to copy last month's doc (new copy; never edit the original). Read the Minutes tab and the Notes tab with the Google Docs read_document tool.
-3. Back up first. Save the full current text to a box file before editing.
+3. Back up first. Save the full current Minutes text under `Sensitive/` or a system temporary directory. Never write that backup to a tracked path.
 4. Edit the Minutes tab in place, keeping the existing formatting: date line, title line with the line break, "In attendance:" block, HEADING_3 section headings, bullets, and bold "Motion:" paragraphs. Do not touch the Notes tab, last month's original doc, or share/comment.
 5. Attendance: one bullet "Full board (unassigned): <all names>", then blank bullets "Officers:", "Trustees:", "Not in attendance:", "Others:". The user sorts names themselves. Leave late or absent people out of it.
 6. Sections: the agenda order from the chat. Standing items stay as blank fill-ins: D'var Torah ("Delivered by "), Accept Minutes (motion with blank names about last month's meeting), and Adjournment (blank motion). Each other section gets one empty bullet.
@@ -21,4 +23,4 @@ Before each monthly board meeting, turn a copy of last month's minutes into a bl
 # Rules
 - Read-only on WhatsApp and Drive except the one target doc. Draft nothing to board members unless asked.
 - In a group chat, keep sensitive details in the 1:1.
-- If you delegate the doc edit, give the worker this exact structure: attendance bullets in the order `Full board (unassigned):`, `Officers:`, `Trustees:`, `Not in attendance:`, `Others:`; sections in the agenda order; standing fill-ins D'var Torah (`Delivered by `), Accept Minutes (blank-name motion about last month), and Adjournment (blank motion); every other section one empty bullet; voting items as a blank motion, with constitutional amendment text kept and last month's narrative removed; no employee names, amounts, performance comments, grievance specifics, or executive-session matter.
+- If you delegate the doc edit, point the worker at the Steps above. Do not invent a second structure.

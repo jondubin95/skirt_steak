@@ -12,7 +12,7 @@ description: >-
 
 ## Purpose
 
-You format raw board meeting notes into standardized minutes and write them into one Google Docs tab. The guarded writer is the only write path. The local Docs MCP server is read-only.
+You format raw board meeting notes into standardized minutes and write them into one Google Docs tab. Completed minutes go through the guarded writer only. A blank monthly skeleton is a different workflow: see [monthly-setup.md](monthly-setup.md). That setup path may edit the Minutes tab in place because the completed-minutes schema refuses skeleton placeholders. Do not weaken completed-minutes validation to fit setup. The local Docs MCP server is read-only.
 
 ## Inputs
 
@@ -42,12 +42,12 @@ Do not hand the user the command. The person approves the sign-in prompt where i
 1. Confirm the source document and the target month, year, and meeting date.
 2. Drive `copy_file` the prior monthly document, then `update_file` the copy's title to `<Month> <Year> Board Meeting Minutes <YYYYMMDD>` (the meeting date). Example shape: `April 2026 Board Meeting Minutes 20260412`. Do not invent another title pattern. Skip copy and rename only when the user names an existing document and output tab.
 3. Read the new document with `read_doc`, or with the plugin `read_document` when the local server is disabled. Identify tab ids by title. Production input is **Notes**. Production output is the main minutes tab. A smoke test uses **Notes** as input and **Test** as output.
-4. Read the Notes tab. `read_document` flattens list nesting, so also export the same doc through Drive as Markdown and use that indent. Expand a first name or nickname from the attendance block. When Notes have no attendance block, copy the attendance already on the Minutes tab as-is. When the notes do not name a presenter, omit the presenter line. Do not keep one carried over from the skeleton or the Minutes tab. Do not swap English and Hebrew names between two different people. Keep a filled motion that already has real names and no blanks. Drop motions that are still `___` placeholders. Drop a prefilled section the notes never discuss. Leave anyone who is not on the attendance block as written, except the names in `Sensitive/msjc/roster.md`. Do not swap one person's name onto another. Before the first write, compare person names and ritual phrases with the previous month's minutes and use that spelling when it is the same person or the same phrase.
+4. Read the Notes tab. `read_document` flattens list nesting, so also export the same doc through Drive as Markdown and use that indent. Expand names as Names describes. When Notes have no attendance block, copy the attendance already on the Minutes tab as-is. When the notes do not name a presenter, omit the presenter line. Do not keep one carried over from the skeleton or the Minutes tab. Keep a filled motion that already has real names and no blanks. Drop motions that are still `___` placeholders. Drop a prefilled section the notes never discuss. Before the first write, compare person names and ritual phrases with the previous month's minutes and use that spelling when it is the same person or the same phrase.
 5. Draft semantic JSON (`schemaVersion` 1) using only `masthead`, `attendance`, `section`, `presenter`, `bullet`, `motion`, and `paragraph`. Follow [template-spec.md](template-spec.md). Do not include character offsets or style spans. Prefer categorized attendance `groups`. Before finishing, read the draft once as a picky reviewer: names and spellings, full names used consistently, attendance, figures and ranges, motion wording and placement, unclear references (`it`, `this`, `the matter`), content that did not come from the meeting, tone, and leftover skeleton text. Fix what the notes support. List the rest as questions for the secretary in the chat, never inside the doc.
 6. Write that JSON only under `Sensitive/` or a system temporary directory. Never write it to a tracked path, and do not put the minutes text in the shell command line. Run the writer without `--write` and read `draftCheckWarnings`. Those warnings do not block a write. Fix what the notes support.
 7. Show the user the exact document title and the output tab title. When the user already named that document and that output tab in the request, treat that as the confirmation. Otherwise stop until they confirm. A document title alone is not confirmation. Example: replace the Minutes tab of `April 2026 Board Meeting Minutes 20260412`.
 <!-- step-8 -->
-8. Run the writer with `--write` and those exact titles, plus `--confirmed-document-title` and `--confirmed-output-tab` set to the same two strings. The writer refuses the full-tab replace until both match. That full write is for the first fold-in, or for a change that adds, removes, or reorders paragraphs. A later wording fix uses `--replace` together with `--write`, as Corrections describes. Keep the JSON file until the user says the minutes are finished. When pass 1 has replaced the tab and a later pass fails, keep that file and re-run the same command with `--write`. The retry rebuilds the tab from it.
+8. Run the writer with `--write` and those exact titles, plus `--confirmed-document-title` and `--confirmed-output-tab` set to the same two strings. The writer refuses the full-tab replace until both match. That full write is for the first fold-in, or for a change that adds, removes, or reorders paragraphs. A later wording fix uses `--replace` together with `--write`, as Corrections describes. Keep the JSON file until the user says the minutes are finished. When pass 1 has replaced the tab and a later pass fails, reread the live Minutes tab and reconcile any intervening human edits before rebuilding from the saved JSON. Do not write an older JSON back over those edits.
 <!-- step-9 -->
 9. If the Minutes tab was edited outside the writer, run `--check-format` on that output tab. Run `--check-format` again before telling the user a draft is ready. Then reply with the document title, output tab, URL, and the format-check result. If the check says the format was not verified, say that. Do not paste the minutes text back into the chat.
 
@@ -55,7 +55,7 @@ Do not hand the user the command. The person approves the sign-in prompt where i
 
 Do not redraft from Notes, and do not rebuild the Minutes tab, for a wording fix. The Notes tab stays untouched after the first fold-in.
 
-A wording fix is one exact phrase that already appears once on the Minutes tab. Write `{"find": "...", "replaceWith": "..."}` under `Sensitive/`, then run `write_tab.py --replace` with `--write`, `--document-id`, `--expected-document-title`, and `--output-tab`. Do not pass `--input`. The command refuses unless that phrase occurs once on the output tab, and it does not edit any other tab. Before it loads credentials, it also refuses a `replaceWith` that contains `___`, `XXX` in any capitalization, a leading markdown `#`, or a Roman numeral token followed by `.` or `)`. Delete the replace JSON afterward.
+A wording fix is one exact phrase that already appears once on the Minutes tab. Write `{"find": "...", "replaceWith": "..."}` under `Sensitive/`, then run `write_tab.py --replace` with `--write`, `--document-id`, `--expected-document-title`, and `--output-tab`. Do not pass `--input`. The command refuses unless that phrase occurs once on the output tab, and it does not edit any other tab. It refuses the Notes tab. Before it loads credentials, it also refuses a `replaceWith` that contains `___`, `XXX` in any capitalization, a leading markdown `#`, or a Roman heading marker at the start of the phrase, after leading whitespace and format characters. `See II. above` is ordinary text. Delete the replace JSON afterward.
 
 If the user has edited the Minutes tab by hand, those edits are the current text. A structural rewrite must re-read that live tab into the JSON first. Do not write an older JSON back over those edits.
 
@@ -106,7 +106,7 @@ How much discussion the restricted full document retains is a board choice; do n
 - The attendance label is `In attendance:`. Do not add `(In Person)`.
 - Notes order wins over the pre-meeting skeleton. A topic the notes nest under Executive Director Update, such as the boiler, stays in that section.
 - In this congregation, the program called groups is youth groups. That includes Friday night, Yom Kippur, group leaders, and the groups budget. Leave a WhatsApp group, or any other group that is not that program, unchanged.
-- Before expanding a name, read `Sensitive/msjc/roster.md`. That file is local only.
+- Names: see Names below.
 - When the notes include a pasted proposal and say to record the purpose items, write each purpose. Do not reprint the full current and proposed quotations. If a purpose sentence is cut off in the notes, leave it cut off.
 
 ### Motions
@@ -121,6 +121,10 @@ A motion is one item: body plus optional `passes` or `fails`. House labels are `
 - If the notes show the motion passed but do not name a seconder, write `Motion Passes.` and do not invent a seconder. Use `No second.` only when the notes show the motion died for lack of a second, not merely because no seconder's name was written down.
 - If the notes leave the outcome unclear, do not invent a verdict. Flag it for the secretary (for example `outcome unconfirmed`) instead of leaving a silent gap.
 - Do not invent a mover, seconder, or verdict. Replace a placeholder mover such as `XXX` with the mover named in the notes. Leave a cut-off sentence cut off. Example body: `Alex Rivera moves to accept the March minutes. Jordan Hale seconds. Passed.`
+
+### Names
+
+Expand a first name or nickname only to the full name in the Notes attendance block (`Jo` → `Jordan Hale`). Before expanding a name, read `Sensitive/msjc/roster.md`. That file is local only. When the attendance block has no match, use the roster spelling for that same person. Someone who is not on the attendance block or the roster stays as written. Do not swap two different people onto one name. Do not swap English and Hebrew names between two different people. If the notes say `Alex` and the attendance block lists `Alex Rivera`, use `Alex Rivera`. If the notes name a different person who is not on the block, leave that name unchanged unless the roster identifies that same person.
 
 ### Minutes voice and structure
 

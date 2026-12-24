@@ -82,7 +82,7 @@ One `motion` item. House labels and verdicts: see SKILL.md, Motions. `verdict` `
 
 ## Names
 
-Expand a first name or nickname only to the full name in the Notes attendance block (`Jo` → `Jordan Hale`). Someone who is not on that block stays as written. Do not swap two different people onto one name. Do not swap English and Hebrew names between two different people. If the notes say `Alex` and the attendance block lists `Alex Rivera`, use `Alex Rivera`. If the notes name a different person who is not on the block, leave that name unchanged.
+Name expansion follows SKILL.md, Names.
 
 A presenter line names only the person who presented. People who spoke, asked questions, or weighed in stay in the bullets. When the notes name a presenter, use that name. When the notes do not name a presenter, omit the line. Do not keep a presenter line carried over from the skeleton or the Minutes tab.
 
@@ -105,7 +105,7 @@ Fictional raw note:
 
 ```
 - Alex Rivera presented
-- jo moved to accept the march minutes, jordan seconded, passed
+- jo moved to accept the march minutes, alex seconded, passed
 ```
 
 Semantic items (heading text only; the Roman glyph is not in the JSON):
@@ -113,10 +113,10 @@ Semantic items (heading text only; the Roman glyph is not in the JSON):
 ```json
 {"kind": "section", "title": "Accept Minutes"}
 {"kind": "presenter", "text": "Presented by Alex Rivera."}
-{"kind": "motion", "body": "Alex Rivera moves to accept the March minutes. Jordan Hale seconds. Passed.", "verdict": "passes"}
+{"kind": "motion", "body": "Jordan Hale moves to accept the March minutes. Alex Rivera seconds. Passed.", "verdict": "passes"}
 ```
 
-The presenter line names only Alex Rivera. Jordan Hale seconded and is not a second presenter. If that first note line were missing, omit the presenter item.
+The presenter line names only Alex Rivera. Jordan Hale moved, so the motion uses that name. Alex Rivera seconded and is not a second presenter. If that first note line were missing, omit the presenter item.
 
 Failure modes to avoid, described without a source document:
 
