@@ -1,9 +1,9 @@
 ---
 thread: msjc-board-secretary
-status: active
+status: done
 created: 2026-12-24T21:10Z
 pull_request: 30
-supersedes: handoffs/archive/msjc-board-secretary/20261224-2057-msjc-board-secretary.md
+supersedes: 20261224-2057-msjc-board-secretary.md
 private_detail: null
 ---
 
@@ -48,7 +48,7 @@ Keep pull request 30 reviewable on `cursor/board-secretary-draft-check-ecce`. Th
 - `python/msjc_board_secretary/format_check.py`
 - `python/msjc_board_secretary/draft_check.py`
 - `python/msjc_board_secretary/schema.py`
-- Previous head: `handoffs/archive/msjc-board-secretary/20261224-2057-msjc-board-secretary.md`
+- Previous head: `20261224-2057-msjc-board-secretary.md`
 - Pull request: https://github.com/jondubin95/skirt_steak/pull/30
 
 ## Next Best Actions
