@@ -36,6 +36,11 @@ from msjc_board_secretary.format_check import (  # noqa: E402
     FormatCheckError,
     check_minutes_format,
 )
+from msjc_board_secretary.review_guard import (  # noqa: E402
+    inspect_suggestion_batch_response,
+    refuse_if_review_open,
+    tab_pending_suggestion_ids,
+)
 from msjc_board_secretary.schema import (  # noqa: E402
     MinutesDocument,
     WriteGuardError,
@@ -194,22 +199,34 @@ def build_docs_service(creds: Any) -> Any:
     return build("docs", "v1", credentials=creds, cache_discovery=False)
 
 
+def build_drive_service(creds: Any) -> Any:
+    from googleapiclient.discovery import build
+
+    return build("drive", "v3", credentials=creds, cache_discovery=False)
+
+
 def docs_client(creds_path: Path, token_path: Path) -> GoogleDocsClient:
-    return GoogleDocsClient(build_docs_service(load_credentials(creds_path, token_path)))
+    creds = load_credentials(creds_path, token_path)
+    return GoogleDocsClient(build_docs_service(creds), build_drive_service(creds))
 
 
 class GoogleDocsClient:
     """Thin documents.get / documents.batchUpdate wrapper."""
 
-    def __init__(self, service: Any) -> None:
+    def __init__(self, service: Any, drive_service: Any | None = None) -> None:
         self._service = service
+        self._drive = drive_service
 
-    def get_document(self, document_id: str) -> dict[str, Any]:
-        return (
-            self._service.documents()
-            .get(documentId=document_id, includeTabsContent=True)
-            .execute()
-        )
+    def get_document(
+        self, document_id: str, suggestions_view_mode: str | None = None
+    ) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "documentId": document_id,
+            "includeTabsContent": True,
+        }
+        if suggestions_view_mode:
+            kwargs["suggestionsViewMode"] = suggestions_view_mode
+        return self._service.documents().get(**kwargs).execute()
 
     def batch_update(self, document_id: str, body: dict[str, Any]) -> dict[str, Any]:
         return (
@@ -217,6 +234,34 @@ class GoogleDocsClient:
             .batchUpdate(documentId=document_id, body=body)
             .execute()
         )
+
+    def list_open_comments(self, document_id: str) -> list[dict[str, Any]]:
+        if self._drive is None:
+            raise WriteGuardError(
+                "open comments could not be verified: Drive client is missing"
+            )
+        comments: list[dict[str, Any]] = []
+        page_token = None
+        try:
+            while True:
+                request = self._drive.comments().list(
+                    fileId=document_id,
+                    pageSize=100,
+                    pageToken=page_token,
+                    fields="nextPageToken,comments(id,resolved)",
+                )
+                payload = request.execute()
+                comments.extend(payload.get("comments") or [])
+                page_token = payload.get("nextPageToken")
+                if not page_token:
+                    break
+        except WriteGuardError:
+            raise
+        except Exception as exc:
+            raise WriteGuardError(
+                "open comments could not be verified under the writer credentials"
+            ) from exc
+        return [comment for comment in comments if comment.get("resolved") is not True]
 
 
 def requests_for_pass(
@@ -279,6 +324,27 @@ def _reload_output_tab(
     return tab, revision
 
 
+def open_comments_or_refuse(client: Any, document_id: str, action: str) -> list[dict[str, Any]]:
+    lister = getattr(client, "list_open_comments", None)
+    if lister is None:
+        raise WriteGuardError(
+            f"refusing to {action}: open comments could not be verified"
+        )
+    try:
+        comments = lister(document_id)
+    except WriteGuardError:
+        raise
+    except Exception as exc:
+        raise WriteGuardError(
+            f"refusing to {action}: open comments could not be verified"
+        ) from exc
+    if comments is None:
+        raise WriteGuardError(
+            f"refusing to {action}: open comments could not be verified"
+        )
+    return list(comments)
+
+
 def perform_write(
     client: Any,
     document: MinutesDocument,
@@ -304,6 +370,13 @@ def perform_write(
         actual_output_tab=tab_title_of(target),
         expected_output_tab=output_tab,
         revision_id=str(doc.get("revisionId") or ""),
+    )
+    refuse_if_review_open(
+        tab=target,
+        open_comments=open_comments_or_refuse(
+            client, document_id, "rewrite the tab"
+        ),
+        action="rewrite the tab",
     )
     revision = str(doc.get("revisionId") or "")
     pinned_tab_id = tab_id_of(target)
@@ -452,6 +525,68 @@ def perform_replace(
     }
 
 
+def _parse_suggestion_ids(raw: str) -> tuple[str, ...]:
+    ids = tuple(part.strip() for part in raw.split(",") if part.strip())
+    if not ids:
+        raise WriteGuardError("suggestion ids must be a non-empty comma-separated list")
+    if len(set(ids)) != len(ids):
+        raise WriteGuardError("suggestion ids must be unique")
+    return ids
+
+
+def perform_suggestion_review(
+    client: Any,
+    *,
+    document_id: str,
+    expected_title: str,
+    output_tab: str,
+    accept_ids: tuple[str, ...],
+    reject_ids: tuple[str, ...],
+) -> dict[str, Any]:
+    """Accept or reject exact suggestion ids. Never prints suggestion text."""
+    refuse_notes_output(output_tab)
+    overlap = set(accept_ids) & set(reject_ids)
+    if overlap:
+        raise WriteGuardError("the same suggestion id cannot be accepted and rejected")
+    if not accept_ids and not reject_ids:
+        raise WriteGuardError("pass at least one suggestion id to accept or reject")
+    doc = client.get_document(document_id)
+    target = find_tab(doc.get("tabs") or [], output_tab)
+    revision = str(doc.get("revisionId") or "")
+    validate_target_identity(
+        actual_title=str(doc.get("title") or ""),
+        expected_title=expected_title,
+        actual_output_tab=tab_title_of(target),
+        expected_output_tab=output_tab,
+        revision_id=revision,
+    )
+    pending = set(tab_pending_suggestion_ids(target))
+    requested = set(accept_ids) | set(reject_ids)
+    missing = sorted(requested - pending)
+    if missing:
+        raise WriteGuardError(
+            "refusing suggestion review: requested ids are not pending on the output tab"
+        )
+    requests: list[dict[str, Any]] = []
+    for suggestion_id in accept_ids:
+        requests.append({"acceptSuggestion": {"suggestionId": suggestion_id}})
+    for suggestion_id in reject_ids:
+        requests.append({"rejectSuggestion": {"suggestionId": suggestion_id}})
+    response = client.batch_update(
+        document_id,
+        attach_write_control({"requests": requests}, revision),
+    )
+    inspect_suggestion_batch_response(response, expected_count=len(requests))
+    return {
+        "mode": "suggestion-review",
+        "documentTitle": expected_title,
+        "outputTab": output_tab,
+        "acceptedCount": len(accept_ids),
+        "rejectedCount": len(reject_ids),
+        "url": f"https://docs.google.com/document/d/{document_id}/edit",
+    }
+
+
 def _print_write_result(
     summary: dict[str, Any],
     client: Any,
@@ -478,10 +613,16 @@ def report_format_check(
     expected_title: str,
     output_tab: str,
     output_stream: TextIO,
+    suggestions_view_mode: str | None = None,
 ) -> bool:
     """Re-read the output tab and print format departures. Never writes."""
     try:
-        doc = client.get_document(document_id)
+        if suggestions_view_mode:
+            doc = client.get_document(
+                document_id, suggestions_view_mode=suggestions_view_mode
+            )
+        else:
+            doc = client.get_document(document_id)
         actual_title = str(doc.get("title") or "")
         if actual_title != expected_title:
             raise FormatCheckError(
@@ -534,6 +675,21 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Read the output tab and print format departures. Does not write.",
     )
+    parser.add_argument(
+        "--preview-accepted-suggestions",
+        action="store_true",
+        help="Read-only format check with pending suggestions previewed as accepted.",
+    )
+    parser.add_argument(
+        "--accept-suggestions",
+        default="",
+        help="Comma-separated suggestion ids to accept. Requires --write.",
+    )
+    parser.add_argument(
+        "--reject-suggestions",
+        default="",
+        help="Comma-separated suggestion ids to reject. Requires --write.",
+    )
     parser.add_argument("--document-id", default="")
     parser.add_argument("--expected-document-title", default="")
     parser.add_argument("--input-tab", default="")
@@ -552,9 +708,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--token", default=str(DEFAULT_TOKEN))
     args = parser.parse_args(argv)
 
-    if args.check_format:
+    if args.check_format or args.preview_accepted_suggestions:
         if args.write or args.input or args.replace:
-            raise SystemExit("pass --check-format alone, without --write, --input, or --replace")
+            raise SystemExit(
+                "pass --check-format or --preview-accepted-suggestions alone, "
+                "without --write, --input, or --replace"
+            )
+        if args.check_format and args.preview_accepted_suggestions:
+            raise SystemExit(
+                "pass either --check-format or --preview-accepted-suggestions, not both"
+            )
         _require_flags(args, _REPLACE_FLAGS, "check format")
         client = docs_client(Path(args.creds), Path(args.token))
         verified = report_format_check(
@@ -563,8 +726,55 @@ def main(argv: list[str] | None = None) -> int:
             expected_title=args.expected_document_title,
             output_tab=args.output_tab,
             output_stream=sys.stdout,
+            suggestions_view_mode=(
+                "PREVIEW_SUGGESTIONS_ACCEPTED"
+                if args.preview_accepted_suggestions
+                else None
+            ),
         )
         return 0 if verified else 1
+
+    if args.accept_suggestions or args.reject_suggestions:
+        if args.input or args.replace:
+            raise SystemExit(
+                "pass suggestion review without --input or --replace"
+            )
+        if not args.write:
+            raise SystemExit("refusing suggestion review without --write")
+        _require_flags(args, _REPLACE_FLAGS, "review suggestions")
+        try:
+            refuse_notes_output(args.output_tab)
+            accept_ids = (
+                _parse_suggestion_ids(args.accept_suggestions)
+                if args.accept_suggestions
+                else ()
+            )
+            reject_ids = (
+                _parse_suggestion_ids(args.reject_suggestions)
+                if args.reject_suggestions
+                else ()
+            )
+        except WriteGuardError as exc:
+            raise SystemExit(str(exc)) from exc
+        client = docs_client(Path(args.creds), Path(args.token))
+        try:
+            summary = perform_suggestion_review(
+                client,
+                document_id=args.document_id,
+                expected_title=args.expected_document_title,
+                output_tab=args.output_tab,
+                accept_ids=accept_ids,
+                reject_ids=reject_ids,
+            )
+        except WriteGuardError as exc:
+            raise SystemExit(str(exc)) from exc
+        return _print_write_result(
+            summary,
+            client,
+            document_id=args.document_id,
+            expected_title=args.expected_document_title,
+            output_tab=args.output_tab,
+        )
 
     if args.replace:
         if args.input:

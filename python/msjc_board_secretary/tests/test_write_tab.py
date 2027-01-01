@@ -109,9 +109,12 @@ class FakeDocs:
         self.fail_on_update = fail_on_update
         self.reads = 0
 
-    def get_document(self, document_id: str) -> dict:
+    def get_document(self, document_id: str, **_kwargs) -> dict:
         self.reads += 1
         return self.doc
+
+    def list_open_comments(self, document_id: str) -> list:
+        return list(getattr(self, "open_comments", []))
 
     def batch_update(self, document_id: str, body: dict) -> dict:
         self.updates.append(body)
@@ -123,6 +126,10 @@ class FakeDocs:
         for request in body.get("requests") or []:
             if "replaceAllText" in request:
                 replies.append({"replaceAllText": {"occurrencesChanged": 1}})
+            elif "acceptSuggestion" in request:
+                replies.append({"acceptSuggestion": {}})
+            elif "rejectSuggestion" in request:
+                replies.append({"rejectSuggestion": {}})
             else:
                 replies.append({})
         return {"replies": replies}
@@ -382,8 +389,8 @@ class WriteGuardTests(unittest.TestCase):
                 super().__init__(doc)
                 self.mutate = mutate
 
-            def get_document(self, document_id: str) -> dict:
-                doc = super().get_document(document_id)
+            def get_document(self, document_id: str, **kwargs) -> dict:
+                doc = super().get_document(document_id, **kwargs)
                 if self.updates:
                     self.mutate(doc)
                 return doc
@@ -507,6 +514,95 @@ class WriteGuardTests(unittest.TestCase):
         finally:
             sys.stdin = original_stdin
 
+    def test_pending_suggestions_refuse_a_full_rewrite(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+        client = FakeDocs(_doc(document=document))
+        client.doc["tabs"][1]["documentTab"]["body"]["content"][0]["paragraph"][
+            "elements"
+        ][0]["textRun"]["suggestedInsertionIds"] = ["sug-fictional-1"]
+        with self.assertRaises(WriteGuardError) as caught:
+            write_minutes(client, document)
+        self.assertIn("pending suggestion", str(caught.exception))
+        self.assertNotIn("April 12", str(caught.exception))
+        self.assertEqual(client.updates, [])
+
+    def test_open_comments_refuse_a_full_rewrite(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+        client = FakeDocs(_doc(document=document))
+        client.open_comments = [{"id": "c-fictional-1", "resolved": False}]
+        with self.assertRaises(WriteGuardError) as caught:
+            write_minutes(client, document)
+        self.assertIn("open comment", str(caught.exception))
+        self.assertEqual(client.updates, [])
+
+    def test_unverified_comments_refuse_a_full_rewrite(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+
+        class NoComments(FakeDocs):
+            list_open_comments = None
+
+        client = NoComments(_doc(document=document))
+        with self.assertRaises(WriteGuardError) as caught:
+            write_minutes(client, document)
+        self.assertIn("could not be verified", str(caught.exception))
+        self.assertEqual(client.updates, [])
+
+    def test_suggestion_review_accepts_only_pending_ids(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+        client = FakeDocs(_doc(document=document))
+        client.doc["tabs"][1]["documentTab"]["body"]["content"][0]["paragraph"][
+            "elements"
+        ][0]["textRun"]["suggestedInsertionIds"] = ["sug-fictional-1"]
+        summary = write_tab.perform_suggestion_review(
+            client,
+            document_id="doc",
+            expected_title=DOCUMENT_TITLE,
+            output_tab="Test",
+            accept_ids=("sug-fictional-1",),
+            reject_ids=(),
+        )
+        self.assertEqual(summary["acceptedCount"], 1)
+        self.assertEqual(
+            client.updates[0]["requests"][0]["acceptSuggestion"]["suggestionId"],
+            "sug-fictional-1",
+        )
+        self.assertEqual(client.updates[0]["writeControl"]["requiredRevisionId"], "rev-1")
+
+        missing = FakeDocs(_doc(document=document))
+        with self.assertRaises(WriteGuardError):
+            write_tab.perform_suggestion_review(
+                missing,
+                document_id="doc",
+                expected_title=DOCUMENT_TITLE,
+                output_tab="Test",
+                accept_ids=("sug-missing",),
+                reject_ids=(),
+            )
+        self.assertEqual(missing.updates, [])
+
+    def test_suggestion_review_partial_reply_is_not_complete(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+
+        class EmptyReply(FakeDocs):
+            def batch_update(self, document_id: str, body: dict) -> dict:
+                super().batch_update(document_id, body)
+                return {"replies": [{}]}
+
+        client = EmptyReply(_doc(document=document))
+        client.doc["tabs"][1]["documentTab"]["body"]["content"][0]["paragraph"][
+            "elements"
+        ][0]["textRun"]["suggestedInsertionIds"] = ["sug-fictional-1"]
+        with self.assertRaises(WriteGuardError) as caught:
+            write_tab.perform_suggestion_review(
+                client,
+                document_id="doc",
+                expected_title=DOCUMENT_TITLE,
+                output_tab="Test",
+                accept_ids=("sug-fictional-1",),
+                reject_ids=(),
+            )
+        self.assertIn("not complete", str(caught.exception))
+
 
 class TtyStream(io.StringIO):
     def isatty(self) -> bool:
@@ -575,15 +671,18 @@ class ConfirmationTests(unittest.TestCase):
 def patch_docs_client(client):
     original_creds = write_tab.load_credentials
     original_build = write_tab.build_docs_service
+    original_drive = write_tab.build_drive_service
     original_client = write_tab.GoogleDocsClient
     write_tab.load_credentials = lambda *_args, **_kwargs: object()
     write_tab.build_docs_service = lambda *_args, **_kwargs: object()
-    write_tab.GoogleDocsClient = lambda _service: client
+    write_tab.build_drive_service = lambda *_args, **_kwargs: object()
+    write_tab.GoogleDocsClient = lambda *_args, **_kwargs: client
     try:
         yield client
     finally:
         write_tab.load_credentials = original_creds
         write_tab.build_docs_service = original_build
+        write_tab.build_drive_service = original_drive
         write_tab.GoogleDocsClient = original_client
 
 
@@ -618,10 +717,10 @@ class FormatCheckCliTests(unittest.TestCase):
                 super().__init__(doc)
                 self.fail_reads = False
 
-            def get_document(self, document_id: str) -> dict:
+            def get_document(self, document_id: str, **kwargs) -> dict:
                 if self.fail_reads:
                     raise RuntimeError("re-read failed")
-                return super().get_document(document_id)
+                return super().get_document(document_id, **kwargs)
 
         client = FailAfterWrite(_doc(document=document))
         original_write = write_tab.perform_write
@@ -668,7 +767,7 @@ class FormatCheckCliTests(unittest.TestCase):
 
     def test_standalone_check_format_exits_nonzero_when_not_verified(self) -> None:
         class FailRead(FakeDocs):
-            def get_document(self, document_id: str) -> dict:
+            def get_document(self, document_id: str, **_kwargs) -> dict:
                 raise RuntimeError("re-read failed")
 
         client = FailRead(_doc())

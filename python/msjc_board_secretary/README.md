@@ -1,6 +1,6 @@
 # MSJC Board Secretary
 
-Keyword-triggered skill plus a guarded Google Docs tab writer. The skill drafts semantic JSON. `write_tab.py` is the only write path. `docs_mcp.py` exposes `read_doc` only.
+Keyword-triggered skill plus a guarded Google Docs tab writer. The skill drafts semantic JSON. `write_tab.py` is the only write path, except the narrow suggestion accept/reject command documented in the skill's `review-round.md`. `docs_mcp.py` exposes `read_doc` only.
 
 ## Semantic JSON
 
@@ -45,7 +45,9 @@ After every successful write or replace, the script re-reads the output tab and 
 python python/msjc_board_secretary/write_tab.py --check-format --document-id DOC --expected-document-title 'April 2026 Board Meeting Minutes 20260412' --output-tab Minutes
 ```
 
-That command does not write, and it reads only the named output tab. The report says what was checked, what departed, and what could not be checked. If the format was not verified, the standalone command exits nonzero. After a successful write, a failed re-read still leaves the write in place and the command exits 0.
+That command does not write, and it reads only the named output tab. The report says what was checked, what departed, and what could not be checked. Findings name the section number and paragraph number. They do not quote minutes text. If the format was not verified, the standalone command exits nonzero. After a successful write, a failed re-read still leaves the write in place and the command exits 0.
+
+A full rewrite refuses when the target tab has pending suggestions or open comments, and when comments cannot be listed. `--preview-accepted-suggestions` is a read-only format check with suggestions previewed as accepted. `--accept-suggestions` and `--reject-suggestions` need `--write` and the exact ids Jon approved.
 
 ## Revisions CLI
 

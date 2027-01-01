@@ -865,6 +865,7 @@ class FormatCheckTests(unittest.TestCase):
         report = _check(document)
         joined = "\n".join(report.findings + report.could_not_check)
         self.assertIn("paragraph", joined)
+        self.assertIn("section", joined)
         self.assertIn("(heading)", joined)
         self.assertNotIn("Accept Minutes", joined)
         self.assertNotIn("Jordan Hale", joined)

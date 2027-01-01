@@ -26,8 +26,9 @@ The source document, the target month, year, and meeting date, and the Notes tab
 
 - **Drive** (`plugin-google-drive-google-drive`): `copy_file` and `update_file` for the monthly copy and rename. `search_files` and `read_file_content` are lookup only. Do not write minutes text through Drive.
 - **Docs read**: use the local `google-docs` server's `read_doc` when that server is connected. If Cursor left the project server disabled, read through the connected Google Docs plugin `read_document` (`plugin-google-docs-google-docs`). Do not call `update_doc`, `batchUpdate`, or any other Docs write.
-- **Writer**: `python python/msjc_board_secretary/write_tab.py`. Dry-run is the default. A write needs `--write`, `--expected-document-title`, `--input-tab`, `--output-tab`, and `--document-id`. That script is the only minutes write. After every successful write or replace, the script re-reads the output tab and prints a format check. That check reports departures and does not undo the write.
-- **Format check**: `python python/msjc_board_secretary/write_tab.py --check-format --document-id ... --expected-document-title ... --output-tab ...`. Read-only. Use it after any edit made outside the writer, and again before telling the user a draft is ready. It reads only the named output tab.
+- **Writer**: `python python/msjc_board_secretary/write_tab.py`. Dry-run is the default. A write needs `--write`, `--expected-document-title`, `--input-tab`, `--output-tab`, and `--document-id`. That script is the only minutes write, except the narrow suggestion accept/reject command in [review-round.md](review-round.md). After every successful write or replace, the script re-reads the output tab and prints a format check. That check reports departures and does not undo the write. A full rewrite refuses if the target tab has pending suggestions or open comments, or if those cannot be verified.
+- **Format check**: `python python/msjc_board_secretary/write_tab.py --check-format --document-id ... --expected-document-title ... --output-tab ...`. Read-only. Use it after any edit made outside the writer, and again before telling the user a draft is ready. It reads only the named output tab. Findings name the section number and paragraph number, not the minutes text.
+- **Officer review**: follow [review-round.md](review-round.md).
 
 If neither the local server nor the plugin read is available, stop and say so. Do not fall back to a plain-text Drive write or to unrestricted Docs updates. A disabled local server is not a stop when the plugin read is connected.
 
@@ -61,7 +62,7 @@ A wording fix is one exact phrase that already appears once on the Minutes tab. 
 
 If the user has edited the Minutes tab by hand, those edits are the current text. A structural rewrite must re-read that live tab into the JSON first. Do not write an older JSON back over those edits.
 
-After a find-and-replace in the doc, check that the replaced text kept the surrounding bold, italic, and underline formatting. The writer prints the format check after `--replace`. That check does not cover italic, underline, or motion bold; check those yourself. Findings name the paragraph number and kind, not the minutes text. If the Minutes tab was edited by hand or by another tool, run `--check-format` afterward.
+After a find-and-replace in the doc, check that the replaced text kept the surrounding bold, italic, and underline formatting. The writer prints the format check after `--replace`. That check does not cover italic, underline, or motion bold; check those yourself. Findings name the section number, paragraph number, and kind, not the minutes text. If the Minutes tab was edited by hand or by another tool, run `--check-format` afterward.
 
 ### Executive session
 
@@ -150,3 +151,4 @@ Render contract and a fictional worked example: [template-spec.md](template-spec
 
 - Monthly meeting setup (blank fill-in minutes skeleton from the agenda in the chat, before the meeting): [monthly-setup.md](monthly-setup.md). Trigger on "set up the minutes doc", "meeting mins", or "monthly minutes setup".
 - Google Doc revision history lookup (what an older version said, whether something was removed): [revision-history.md](revision-history.md). Trigger on "revision history", "version history", or "what did the doc say before".
+- Officer review round (suggestions and comments): [review-round.md](review-round.md).
