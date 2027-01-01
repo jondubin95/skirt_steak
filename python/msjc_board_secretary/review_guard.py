@@ -82,9 +82,7 @@ def refuse_if_review_open(
     comment_ids = open_comment_ids(open_comments)
     reasons: list[str] = []
     if suggestion_ids:
-        reasons.append(
-            f"{len(suggestion_ids)} pending suggestion(s)"
-        )
+        reasons.append(f"{len(suggestion_ids)} pending suggestion(s)")
     if comment_ids:
         reasons.append(f"{len(comment_ids)} open comment(s)")
     if reasons:
@@ -94,12 +92,17 @@ def refuse_if_review_open(
 
 
 def inspect_suggestion_batch_response(
-    response: dict[str, Any], *, expected_count: int
+    response: dict[str, Any],
+    *,
+    expected_count: int,
+    accept_count: int,
+    reject_count: int,
 ) -> None:
-    """Fail unless every accept/reject reply reports success.
+    """Fail unless the live batch reply reports every accept and reject.
 
-    The live Docs reply shape is unverified until the Capability Spike.
-    A missing or partial reply is a failure, never a completed review.
+    documents.batchUpdate returns empty replies for acceptSuggestion and
+    rejectSuggestion. Success is suggestionResponses plus commentUpdateState
+    ALL_SAVED. A missing id or a 404 aborts the whole batch.
     """
     replies = response.get("replies")
     if not isinstance(replies, list) or len(replies) != expected_count:
@@ -107,35 +110,25 @@ def inspect_suggestion_batch_response(
             "suggestion batch did not return one reply per request; "
             "partial failure is not complete"
         )
-    suggestion_responses = response.get("suggestionResponses")
     comment_update_state = response.get("commentUpdateState")
-    if suggestion_responses is None and comment_update_state is None:
-        # documents.batchUpdate currently returns replies. Require each reply
-        # to name the suggestion request rather than an empty object.
-        for index, reply in enumerate(replies):
-            if not isinstance(reply, dict) or not reply:
-                raise WriteGuardError(
-                    f"suggestion reply {index} was empty; partial failure "
-                    "is not complete"
-                )
-            if "acceptSuggestion" not in reply and "rejectSuggestion" not in reply:
-                raise WriteGuardError(
-                    f"suggestion reply {index} had no accept or reject result"
-                )
-        return
-    if isinstance(suggestion_responses, list):
-        if len(suggestion_responses) != expected_count:
-            raise WriteGuardError(
-                "suggestionResponses count did not match the request; "
-                "partial failure is not complete"
-            )
-        for index, item in enumerate(suggestion_responses):
-            status = str((item or {}).get("status") or (item or {}).get("state") or "")
-            if status and status.upper() not in {"ACCEPTED", "REJECTED", "SUCCESS", "OK"}:
-                raise WriteGuardError(
-                    f"suggestionResponses[{index}] status {status!r} is not success"
-                )
-    if comment_update_state not in (None, "NO_UPDATES", "ALL_SAVED", "OK"):
+    if comment_update_state != "ALL_SAVED":
         raise WriteGuardError(
-            f"commentUpdateState {comment_update_state!r} is not a completed update"
+            f"commentUpdateState {comment_update_state!r} is not ALL_SAVED; "
+            "partial failure is not complete"
+        )
+    suggestion_responses = response.get("suggestionResponses")
+    if not isinstance(suggestion_responses, list) or len(suggestion_responses) != expected_count:
+        raise WriteGuardError(
+            "suggestionResponses count did not match the request; "
+            "partial failure is not complete"
+        )
+    accepted = 0
+    rejected = 0
+    for item in suggestion_responses:
+        accepted += len((item or {}).get("acceptedSuggestionIds") or [])
+        rejected += len((item or {}).get("rejectedSuggestionIds") or [])
+    if accepted != accept_count or rejected != reject_count:
+        raise WriteGuardError(
+            "suggestionResponses did not confirm every accepted and rejected id; "
+            "partial failure is not complete"
         )

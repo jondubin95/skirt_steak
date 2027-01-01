@@ -23,7 +23,8 @@ A write also needs all of:
 - `--write`
 - `--document-id`
 - `--expected-document-title` (must match the live title exactly)
-- `--input-tab` and `--output-tab` (different tab ids; the live output tab title must match exactly)
+- `--output-tab` (the live output tab title must match exactly)
+- `--input-tab` when the Notes tab is present; optional for a saved-JSON rewrite or transfer after Notes has been deleted
 - `--confirmed-document-title` and `--confirmed-output-tab`, equal to that document title and that output tab, unless the person types both at the prompt
 - input JSON under `Sensitive/` or outside the repo
 
@@ -47,7 +48,7 @@ python python/msjc_board_secretary/write_tab.py --check-format --document-id DOC
 
 That command does not write, and it reads only the named output tab. The report says what was checked, what departed, and what could not be checked. Findings name the section number and paragraph number. They do not quote minutes text. If the format was not verified, the standalone command exits nonzero. After a successful write, a failed re-read still leaves the write in place and the command exits 0.
 
-A full rewrite refuses when the target tab has pending suggestions or open comments, and when comments cannot be listed. `--preview-accepted-suggestions` is a read-only format check with suggestions previewed as accepted. `--accept-suggestions` and `--reject-suggestions` need `--write` and the exact ids Jon approved.
+A full rewrite or transfer refuses when the target tab has pending suggestions or open comments, and when comments cannot be listed. `--preview-accepted-suggestions` is a read-only format check with suggestions previewed as accepted. `--accept-suggestions` and `--reject-suggestions` need `--write` and the exact ids Jon approved. Transfer uses `--transfer-from-document-id`, `--transfer-from-document-title`, and `--transfer-from-tab`.
 
 ## Revisions CLI
 

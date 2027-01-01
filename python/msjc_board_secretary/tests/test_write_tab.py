@@ -127,12 +127,34 @@ class FakeDocs:
             if "replaceAllText" in request:
                 replies.append({"replaceAllText": {"occurrencesChanged": 1}})
             elif "acceptSuggestion" in request:
-                replies.append({"acceptSuggestion": {}})
+                replies.append({})
             elif "rejectSuggestion" in request:
-                replies.append({"rejectSuggestion": {}})
+                replies.append({})
             else:
                 replies.append({})
-        return {"replies": replies}
+        suggestion_responses = []
+        for request in body.get("requests") or []:
+            if "acceptSuggestion" in request:
+                suggestion_responses.append(
+                    {
+                        "acceptedSuggestionIds": [
+                            request["acceptSuggestion"]["suggestionId"]
+                        ]
+                    }
+                )
+            elif "rejectSuggestion" in request:
+                suggestion_responses.append(
+                    {
+                        "rejectedSuggestionIds": [
+                            request["rejectSuggestion"]["suggestionId"]
+                        ]
+                    }
+                )
+        payload = {"replies": replies}
+        if suggestion_responses:
+            payload["suggestionResponses"] = suggestion_responses
+            payload["commentUpdateState"] = "ALL_SAVED"
+        return payload
 
 
 def _content_for(document) -> list[dict]:
@@ -586,7 +608,11 @@ class WriteGuardTests(unittest.TestCase):
         class EmptyReply(FakeDocs):
             def batch_update(self, document_id: str, body: dict) -> dict:
                 super().batch_update(document_id, body)
-                return {"replies": [{}]}
+                return {
+                    "replies": [{}],
+                    "suggestionResponses": [{}],
+                    "commentUpdateState": "ALL_FAILED_UNKNOWN_REASON",
+                }
 
         client = EmptyReply(_doc(document=document))
         client.doc["tabs"][1]["documentTab"]["body"]["content"][0]["paragraph"][
@@ -602,6 +628,19 @@ class WriteGuardTests(unittest.TestCase):
                 reject_ids=(),
             )
         self.assertIn("not complete", str(caught.exception))
+
+    def test_json_write_allows_a_missing_notes_tab(self) -> None:
+        document = load_minutes_document(json.loads(SAMPLE.read_text(encoding="utf-8")))
+        client = FakeDocs(_doc(document=document))
+        client.doc["tabs"] = [client.doc["tabs"][1]]
+        summary = write_minutes(client, document, input_tab="")
+        self.assertEqual(summary["tabId"], "tab-test")
+        self.assertGreaterEqual(len(client.updates), 1)
+
+    def test_executive_session_tab_is_refused(self) -> None:
+        with self.assertRaises(WriteGuardError) as caught:
+            write_tab.refuse_notes_output("Executive Session")
+        self.assertIn("Executive Session", str(caught.exception))
 
 
 class TtyStream(io.StringIO):

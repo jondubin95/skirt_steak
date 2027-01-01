@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -32,6 +33,11 @@ from msjc_board_secretary.builder import (  # noqa: E402
     tabs_matching_title,
 )
 from msjc_board_secretary.draft_check import draft_check_warnings  # noqa: E402
+from msjc_board_secretary.draft_reader import (  # noqa: E402
+    DraftReadError,
+    normalized_plain_text,
+    read_minutes_tab,
+)
 from msjc_board_secretary.format_check import (  # noqa: E402
     FormatCheckError,
     check_minutes_format,
@@ -69,6 +75,7 @@ RECOVERY_MESSAGE = (
 )
 PASS_NAMES = ("replace", "nesting", "discs", "blanks", "strip")
 SOURCE_TAB_TITLE = "Notes"
+BLOCKED_OUTPUT_TAB_TITLES = frozenset({"notes", "executive session"})
 
 
 def input_is_private(path: Path, repo_root: Path = REPO_ROOT) -> bool:
@@ -101,8 +108,11 @@ def find_tab(tabs: list[dict[str, Any]], title: str) -> dict[str, Any]:
 
 
 def refuse_notes_output(output_tab: str) -> None:
-    if output_tab.strip().casefold() == SOURCE_TAB_TITLE.casefold():
+    folded = output_tab.strip().casefold()
+    if folded == SOURCE_TAB_TITLE.casefold():
         raise WriteGuardError("refusing to write the Notes tab")
+    if folded in BLOCKED_OUTPUT_TAB_TITLES:
+        raise WriteGuardError("refusing to write the Executive Session tab")
 
 
 def tab_id_of(tab: dict[str, Any]) -> str:
@@ -359,18 +369,29 @@ def perform_write(
     preflight_paragraphs(paragraphs)
     doc = client.get_document(document_id)
     tabs = doc.get("tabs") or []
-    source = find_tab(tabs, input_tab)
     target = find_tab(tabs, output_tab)
-    validate_write_guards(
-        write=True,
-        input_tab_id=tab_id_of(source),
-        output_tab_id=tab_id_of(target),
-        actual_title=str(doc.get("title") or ""),
-        expected_title=expected_title,
-        actual_output_tab=tab_title_of(target),
-        expected_output_tab=output_tab,
-        revision_id=str(doc.get("revisionId") or ""),
-    )
+    if input_tab:
+        source = find_tab(tabs, input_tab)
+        validate_write_guards(
+            write=True,
+            input_tab_id=tab_id_of(source),
+            output_tab_id=tab_id_of(target),
+            actual_title=str(doc.get("title") or ""),
+            expected_title=expected_title,
+            actual_output_tab=tab_title_of(target),
+            expected_output_tab=output_tab,
+            revision_id=str(doc.get("revisionId") or ""),
+        )
+    else:
+        if not tab_id_of(target):
+            raise WriteGuardError("output tab id is required")
+        validate_target_identity(
+            actual_title=str(doc.get("title") or ""),
+            expected_title=expected_title,
+            actual_output_tab=tab_title_of(target),
+            expected_output_tab=output_tab,
+            revision_id=str(doc.get("revisionId") or ""),
+        )
     refuse_if_review_open(
         tab=target,
         open_comments=open_comments_or_refuse(
@@ -534,6 +555,69 @@ def _parse_suggestion_ids(raw: str) -> tuple[str, ...]:
     return ids
 
 
+def perform_transfer(
+    client: Any,
+    *,
+    source_document_id: str,
+    source_title: str,
+    source_tab: str,
+    document_id: str,
+    expected_title: str,
+    output_tab: str,
+) -> dict[str, Any]:
+    """Parse an approved Draft tab and rewrite the main Minutes tab."""
+    refuse_notes_output(output_tab)
+    source_doc = client.get_document(source_document_id)
+    if str(source_doc.get("title") or "") != source_title:
+        raise WriteGuardError(
+            "source document title does not match the expected Draft title"
+        )
+    source = find_tab(source_doc.get("tabs") or [], source_tab)
+    source_comments = open_comments_or_refuse(
+        client, source_document_id, "transfer the Draft tab"
+    )
+    try:
+        raw = read_minutes_tab(source, open_comments=source_comments)
+    except DraftReadError as exc:
+        raise WriteGuardError(str(exc)) from exc
+    document = load_minutes_document(raw)
+    backup_dir = Path(tempfile.mkdtemp(prefix="msjc-transfer-"))
+    backup_path = backup_dir / "pre-transfer-main.json"
+    target_doc = client.get_document(document_id)
+    target = find_tab(target_doc.get("tabs") or [], output_tab)
+    backup_path.write_text(
+        json.dumps(
+            {
+                "title": target_doc.get("title"),
+                "revisionId": target_doc.get("revisionId"),
+                "tab": target,
+            }
+        ),
+        encoding="utf-8",
+    )
+    summary = perform_write(
+        client,
+        document,
+        document_id=document_id,
+        expected_title=expected_title,
+        input_tab="",
+        output_tab=output_tab,
+    )
+    after = client.get_document(document_id)
+    written = find_tab(after.get("tabs") or [], output_tab)
+    draft_text = normalized_plain_text(source)
+    main_text = normalized_plain_text(written)
+    if draft_text != main_text:
+        raise WriteGuardError(
+            "transfer plain-text check failed; restore from the pre-transfer backup "
+            f"at {backup_path}"
+        )
+    summary["mode"] = "transfer"
+    summary["backupPath"] = str(backup_path)
+    summary["plainTextMatch"] = True
+    return summary
+
+
 def perform_suggestion_review(
     client: Any,
     *,
@@ -576,7 +660,12 @@ def perform_suggestion_review(
         document_id,
         attach_write_control({"requests": requests}, revision),
     )
-    inspect_suggestion_batch_response(response, expected_count=len(requests))
+    inspect_suggestion_batch_response(
+        response,
+        expected_count=len(requests),
+        accept_count=len(accept_ids),
+        reject_count=len(reject_ids),
+    )
     return {
         "mode": "suggestion-review",
         "documentTitle": expected_title,
@@ -690,6 +779,21 @@ def main(argv: list[str] | None = None) -> int:
         default="",
         help="Comma-separated suggestion ids to reject. Requires --write.",
     )
+    parser.add_argument(
+        "--transfer-from-document-id",
+        default="",
+        help="Approved Draft document id. Transfer mode.",
+    )
+    parser.add_argument(
+        "--transfer-from-document-title",
+        default="",
+        help="Approved Draft document title. Required for transfer.",
+    )
+    parser.add_argument(
+        "--transfer-from-tab",
+        default="",
+        help="Approved Draft tab title. Required for transfer.",
+    )
     parser.add_argument("--document-id", default="")
     parser.add_argument("--expected-document-title", default="")
     parser.add_argument("--input-tab", default="")
@@ -776,6 +880,49 @@ def main(argv: list[str] | None = None) -> int:
             output_tab=args.output_tab,
         )
 
+    if args.transfer_from_document_id:
+        if args.input or args.replace or args.accept_suggestions or args.reject_suggestions:
+            raise SystemExit("pass transfer without --input, --replace, or suggestion review")
+        if not args.write:
+            raise SystemExit("refusing transfer without --write")
+        _require_flags(args, _REPLACE_FLAGS, "transfer")
+        if not args.transfer_from_document_title or not args.transfer_from_tab:
+            raise SystemExit(
+                "refusing transfer without --transfer-from-document-title and --transfer-from-tab"
+            )
+        try:
+            require_full_tab_confirmation(
+                document_title=args.expected_document_title,
+                output_tab=args.output_tab,
+                confirmed_document_title=args.confirmed_document_title,
+                confirmed_output_tab=args.confirmed_output_tab,
+                input_stream=sys.stdin,
+                output_stream=sys.stderr,
+            )
+            refuse_notes_output(args.output_tab)
+        except WriteGuardError as exc:
+            raise SystemExit(str(exc)) from exc
+        client = docs_client(Path(args.creds), Path(args.token))
+        try:
+            summary = perform_transfer(
+                client,
+                source_document_id=args.transfer_from_document_id,
+                source_title=args.transfer_from_document_title,
+                source_tab=args.transfer_from_tab,
+                document_id=args.document_id,
+                expected_title=args.expected_document_title,
+                output_tab=args.output_tab,
+            )
+        except WriteGuardError as exc:
+            raise SystemExit(str(exc)) from exc
+        return _print_write_result(
+            summary,
+            client,
+            document_id=args.document_id,
+            expected_title=args.expected_document_title,
+            output_tab=args.output_tab,
+        )
+
     if args.replace:
         if args.input:
             raise SystemExit("pass either --input or --replace, not both")
@@ -836,7 +983,7 @@ def main(argv: list[str] | None = None) -> int:
     for warning in warnings:
         print("draft check warning: " + warning, file=sys.stderr)
 
-    _require_flags(args, _FULL_WRITE_FLAGS, "write")
+    _require_flags(args, _REPLACE_FLAGS, "write")
     source = Path(args.input)
     if not input_is_private(source):
         raise SystemExit(
