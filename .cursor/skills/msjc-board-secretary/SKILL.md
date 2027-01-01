@@ -133,7 +133,9 @@ Expand a first name or nickname only to the full name in the Notes attendance bl
 ### Minutes voice and structure
 
 - Minutes record what was done. This board also records concise attributed discussion as house style. Do not turn the minutes into a transcript.
+- Write in third person. The live-tab proofread may warn on `we` / `our`; that warning is a prompt, not full enforcement.
 - Write discussion in neutral, professional language. Keep who said what and the substance of each point. Do not carry over loaded labels, insults, slang, or sarcasm, and drop personal asides that add nothing to the point. Softening must not change the meaning, the position taken, or who took it.
+- Never record a joke or an offhand remark as a proposal. If it is unclear whether the board was asked to act, ask Jon.
 - A speaker-less line that only continues the previous bullet is one level deeper. Nest a named answer one level under the question it responds to, and keep the name in the answer. A new point from a named speaker returns to the parent level.
 - Prefer past tense for discussion: `said`, `asked`, `noted`. Use `agreed` only when there was actual agreement. Keep present tense for adopted policy language.
 - Credit the person who actually proposed or presented the item. If a draft credits the wrong officer, check the notes before changing it.
@@ -141,7 +143,7 @@ Expand a first name or nickname only to the full name in the Notes attendance bl
 - For a continuing matter, open the public record with a short statement of prior board action, what is before the board, and any policy section that requires a vote. Do not number a complaint/appeal case file or paste a background memo or packet shared before the meeting into the minutes. Complaints and grievances get extra care: record the procedural facts, each position at a fair level, and the outcome. Do not state a conclusion the board did not reach. When restating an earlier board vote, use that motion's own wording.
 - If a reviewer does not remember a point, flag it and verify it against the secretary's notes or a later source the secretary names. Do not silently delete or silently keep it. If it is still unsettled, resolve it when the minutes are approved.
 - House style examples, not standing law: put comparison figures in nested bullets under a lead-in; put an example idea one level under the ask and constraints under the example; split a packed section so each topic label matches its bullets (a boiler-permit finding does not belong under `HVAC system`); for a job opening, use `an assistant` / `the assistant` until hired; a list of names (for example dinner honorees) can be a label per person with extra details in a sub-bullet underneath, written without first-person present tense.
-- After accepting suggestions, proofread for leftover spacing or punctuation errors: double spaces, a period that splits a sentence (`going forward. and into the filings.`), and a leading space on a bullet.
+- After accepting suggestions, proofread for leftover spacing or punctuation errors: double spaces, a period that splits a sentence (`going forward. and into the filings.`), and a leading space on a bullet. `--check-format` also runs the live-tab proofread. `--replace` cannot delete an empty bullet; that needs a rewrite or a manual deletion.
 
 ## Reference
 

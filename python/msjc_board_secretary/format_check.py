@@ -12,6 +12,7 @@ from typing import Any
 from .builder import paragraph_text, tabs_matching_title
 from .findings import finding as format_finding
 from .findings import location_label
+from .text_check import proofread_parsed_paragraphs
 from .format_spec import (
     ATTENDANCE_FONT_SIZE_PT,
     ATTENDANCE_LABEL,
@@ -48,6 +49,9 @@ CHECKED_RULES = (
     "None. is not a list item",
     "introductory paragraph directly under a heading with space after",
     "heading glyph bold, when the API returns that style",
+    "one empty paragraph before a lettered committee sub-heading",
+    "bullet nesting does not skip a level",
+    "live-tab mechanical proofread, reported as warnings",
 )
 
 
@@ -336,6 +340,30 @@ def _is_heading(item: dict[str, Any]) -> bool:
     return (item["style"].get("namedStyleType") or "NORMAL_TEXT") == HEADING_NAMED_STYLE
 
 
+def _glyph_type(item: dict[str, Any], lists: dict[str, Any]) -> str | None:
+    bullet = item.get("bullet") or {}
+    list_id = bullet.get("listId")
+    nesting = int(bullet.get("nestingLevel") or 0)
+    levels = ((lists.get(list_id) or {}).get("listProperties") or {}).get(
+        "nestingLevels"
+    ) or []
+    if 0 <= nesting < len(levels):
+        glyph = levels[nesting].get("glyphType")
+        if glyph:
+            return str(glyph)
+    return None
+
+
+def _is_lettered_subheading(item: dict[str, Any], lists: dict[str, Any]) -> bool:
+    if item.get("empty") or _is_heading(item):
+        return False
+    return _glyph_type(item, lists) in {"ALPHA", "UPPER_ALPHA"}
+
+
+def _owns_leading_blank(item: dict[str, Any]) -> bool:
+    return _is_heading(item) or bool(item.get("lettered"))
+
+
 def _paragraph_kind(item: dict[str, Any], attendance: bool = False) -> str:
     if item["empty"]:
         return "blank"
@@ -387,8 +415,11 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
                 "style": paragraph.get("paragraphStyle") or {},
                 "bullet": paragraph.get("bullet"),
                 "runs": _runs(paragraph),
+                "paragraph": paragraph,
             }
         )
+    for item in parsed:
+        item["lettered"] = _is_lettered_subheading(item, lists)
 
     section_number = 0
     for item in parsed:
@@ -464,6 +495,9 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
             _check_intro(report, index, item, named_paragraph)
 
     _check_blank_runs(report, parsed, body_started_at)
+    _check_lettered_subheadings(report, parsed)
+    _check_bullet_nesting(report, parsed)
+    report.findings.extend(proofread_parsed_paragraphs(parsed))
 
     if not heading_seen:
         report.findings.append(
@@ -746,7 +780,7 @@ def _check_blank_runs(
         following = parsed[index] if index < len(parsed) else None
         # The next heading owns every blank run that sits in front of it,
         # including a run that is also after the previous heading.
-        if following is not None and _is_heading(following):
+        if following is not None and _owns_leading_blank(following):
             continue
         if previous is not None and _is_heading(previous):
             _append_once(
@@ -787,6 +821,9 @@ def _check_blank_runs(
                 ),
             )
             continue
+        if following is None and run_length == 1:
+            # Docs keeps one terminal empty paragraph.
+            continue
         target_index = index if following is not None else run_start
         target_kind = (
             _paragraph_kind(following) if following is not None else "blank"
@@ -805,6 +842,91 @@ def _check_blank_runs(
                 target_section,
             ),
         )
+
+
+def _check_lettered_subheadings(
+    report: FormatReport, parsed: list[dict[str, Any]]
+) -> None:
+    for index, item in enumerate(parsed):
+        if not item.get("lettered"):
+            continue
+        empty_before = 0
+        cursor = index - 1
+        while cursor >= 0 and parsed[cursor]["empty"]:
+            empty_before += 1
+            cursor -= 1
+        if empty_before != 1:
+            _append_once(
+                report.findings,
+                _finding(
+                    index,
+                    "subheading",
+                    "empty paragraphs before lettered sub-heading",
+                    "1",
+                    str(empty_before),
+                    int(item.get("section") or 0),
+                ),
+            )
+        if index + 1 < len(parsed) and parsed[index + 1]["empty"]:
+            following = parsed[index + 2] if index + 2 < len(parsed) else None
+            if following is None or not _owns_leading_blank(following):
+                _append_once(
+                    report.findings,
+                    _finding(
+                        index,
+                        "subheading",
+                        "empty paragraph after lettered sub-heading",
+                        "none",
+                        "1",
+                        int(item.get("section") or 0),
+                    ),
+                )
+
+
+def _check_bullet_nesting(
+    report: FormatReport, parsed: list[dict[str, Any]]
+) -> None:
+    previous_level: int | None = None
+    in_run = False
+    for index, item in enumerate(parsed):
+        if (
+            item.get("empty")
+            or item.get("bullet") is None
+            or _is_heading(item)
+            or item.get("lettered")
+        ):
+            in_run = False
+            previous_level = None
+            continue
+        level = int((item.get("bullet") or {}).get("nestingLevel") or 0)
+        section_number = int(item.get("section") or 0)
+        if not in_run:
+            if level != 0:
+                _append_once(
+                    report.findings,
+                    _finding(
+                        index,
+                        "bullet",
+                        "bullet nesting",
+                        "level 0 at the start of a list",
+                        f"level {level}",
+                        section_number,
+                    ),
+                )
+            in_run = True
+        elif previous_level is not None and level > previous_level + 1:
+            _append_once(
+                report.findings,
+                _finding(
+                    index,
+                    "bullet",
+                    "bullet nesting",
+                    f"level {previous_level} or {previous_level + 1}",
+                    f"level {level}",
+                    section_number,
+                ),
+            )
+        previous_level = level
 
 
 def _check_attendance(

@@ -7,7 +7,7 @@ Keep executive-session confidentiality. Do not paste minutes text, suggestion te
 ## Steps
 
 1. Read the output tab. List pending suggestions separately from open comments. Count them. Do not dump the text.
-2. Flag any suggestion or comment that changes a fact, the meaning, or who is credited. Ask Jon before accepting those. Attribution moves wait for Jon's approval.
+2. Flag any suggestion or comment that changes a fact, the meaning, or who is credited. Ask Jon before accepting those. A suggested attribution change waits for Jon's approval.
 3. Preview the tab as if every pending suggestion were accepted: `write_tab.py --preview-accepted-suggestions` with the document id, expected title, and output tab. Run the live-text proofread on that preview so pending suggestions do not double the text.
 4. Accept or reject only the exact suggestion ids Jon approved:
 

@@ -64,6 +64,20 @@ Target items:
 
 Standard labels and custom sub-headings: see SKILL.md Hard rules. JSON uses a level-0 bullet or a short paragraph in the notes' words. Do not force a topic into a standard category.
 
+When a committee sub-heading is a lettered list item (`UPPER_ALPHA` / `ALPHA` glyph), it uses the same blank-line rule as a section heading: exactly one empty paragraph before it, and no empty paragraph after it. A lettered sub-heading is not a `HEADING_3`.
+
+## Executive-session spacing
+
+The enter motion, in-session discussion, in-session motions, leave motion, and the italic `Executive session concluded` line follow the ordinary body, motion, and blank-line rules. Do not insert an extra blank before the concluded line or after the leave motion. The concluded line is a whole-paragraph italic marker, not a heading.
+
+## Trailing blank
+
+Google Docs keeps one terminal empty paragraph at the end of a tab. That single trailing empty paragraph is not a finding. Two or more trailing empty paragraphs are a finding.
+
+## Bullet nesting
+
+The first bullet in a list run is nesting level 0. A later bullet may stay at the same level, move one level deeper, or return to a parent level. It may not skip a level (0 to 2).
+
 ## Motions
 
 One `motion` item. House labels and verdicts: see SKILL.md, Motions. `verdict` `"passes"` and `"fails"` render `Motion Passes.` and `Motion Fails.` Put `No second.` in the body and omit `verdict`.
