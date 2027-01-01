@@ -625,13 +625,23 @@ class FormatCheckTests(unittest.TestCase):
             self.assertIn("empty paragraphs before heading", found[0])
             self.assertIn("actual 2", found[0])
 
-        with self.subTest("trailing blank"):
+        with self.subTest("one trailing blank is the Docs terminal paragraph"):
             document = clean_document()
+            _minutes_paragraphs(document).append(_blank())
+            report = _check(document)
+            self.assertFalse(
+                any("unexpected blank" in finding for finding in report.findings),
+                report.findings,
+            )
+
+        with self.subTest("two trailing blanks still fail"):
+            document = clean_document()
+            _minutes_paragraphs(document).append(_blank())
             _minutes_paragraphs(document).append(_blank())
             report = _check(document)
             self.assertTrue(
                 any(
-                    "unexpected blank" in finding and "actual 1" in finding
+                    "unexpected blank" in finding and "actual 2" in finding
                     for finding in report.findings
                 ),
                 report.findings,
@@ -865,6 +875,7 @@ class FormatCheckTests(unittest.TestCase):
         report = _check(document)
         joined = "\n".join(report.findings + report.could_not_check)
         self.assertIn("paragraph", joined)
+        self.assertIn("section", joined)
         self.assertIn("(heading)", joined)
         self.assertNotIn("Accept Minutes", joined)
         self.assertNotIn("Jordan Hale", joined)
@@ -922,6 +933,84 @@ class FormatCheckTests(unittest.TestCase):
             report.could_not_check,
             ["heading glyph bold, because the API read had no bullet or list text style"],
         )
+
+    def test_lettered_subheading_blank_and_nesting_rules(self) -> None:
+        document = clean_document()
+        tab = document["tabs"][1]["documentTab"]
+        tab["lists"]["committees"] = {
+            "listProperties": {"nestingLevels": [{"glyphType": "UPPER_ALPHA"}]}
+        }
+        paragraphs = _minutes_paragraphs(document)
+        hall_at = _find_index(paragraphs, "Hall Rental")
+        paragraphs.insert(hall_at + 2, _blank())
+        paragraphs.insert(
+            hall_at + 3,
+            _paragraph(
+                "Events Committee",
+                size=11,
+                bullet={"listId": "committees", "nestingLevel": 0},
+            ),
+        )
+        report = _check(document)
+        self.assertFalse(
+            any("lettered sub-heading" in finding for finding in report.findings),
+            report.findings,
+        )
+
+        missing = clean_document()
+        missing["tabs"][1]["documentTab"]["lists"]["committees"] = {
+            "listProperties": {"nestingLevels": [{"glyphType": "UPPER_ALPHA"}]}
+        }
+        missing_paragraphs = _minutes_paragraphs(missing)
+        hall_at = _find_index(missing_paragraphs, "Hall Rental")
+        missing_paragraphs.insert(
+            hall_at + 2,
+            _paragraph(
+                "Events Committee",
+                size=11,
+                bullet={"listId": "committees", "nestingLevel": 0},
+            ),
+        )
+        missing_report = _check(missing)
+        self.assertTrue(
+            any(
+                "empty paragraphs before lettered sub-heading" in finding
+                for finding in missing_report.findings
+            ),
+            missing_report.findings,
+        )
+
+        skipped = clean_document()
+        skipped_paragraphs = _minutes_paragraphs(skipped)
+        bullet = next(
+            item
+            for item in skipped_paragraphs
+            if item["paragraph"].get("bullet", {}).get("listId") == "body"
+        )
+        bullet["paragraph"]["bullet"]["nestingLevel"] = 2
+        skipped_report = _check(skipped)
+        self.assertTrue(
+            any("bullet nesting" in finding for finding in skipped_report.findings),
+            skipped_report.findings,
+        )
+
+    def test_proofread_flags_mechanical_errors_without_quoting_text(self) -> None:
+        document = clean_document()
+        bullet = next(
+            item
+            for item in _minutes_paragraphs(document)
+            if item["paragraph"].get("bullet", {}).get("listId") == "body"
+        )
+        bullet["paragraph"]["elements"][0]["textRun"]["content"] = (
+            "Jordan Hale said  the hall hall rental is open.\n"
+        )
+        report = _check(document)
+        joined = "\n".join(report.findings)
+        self.assertIn("double space", joined)
+        self.assertIn("repeated adjacent word", joined)
+        self.assertIn("section", joined)
+        self.assertNotIn("Jordan Hale", joined)
+        self.assertNotIn("hall hall", joined)
 
 
 if __name__ == "__main__":

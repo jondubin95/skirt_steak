@@ -1,27 +1,23 @@
 # MSJC Board Minutes — Template Spec
 
-Deterministic rules for the Board Secretary skill. The writer turns semantic JSON into Docs requests. Examples use a fictional roster: Sam Ortiz, Alex Rivera, Jordan Hale, Taylor Morgan, and guest Rabbi Mendes. Nickname pair: `Jo` → `Jordan Hale`.
+Render contract for the Board Secretary skill. Policy, section titles, and voice live in [SKILL.md](SKILL.md). The writer turns semantic JSON into Docs requests. Examples use a fictional roster: Sam Ortiz, Alex Rivera, Jordan Hale, Taylor Morgan, and guest Rabbi Mendes. Nickname pair: `Jo` → `Jordan Hale`.
 
 ## Section order
 
-- Prefer the notes' order for standard sections. A reasonable reorder is allowed:
-  - D'var Torah
-  - Accept Minutes
-  - Executive Director Update
-  - Journal Dinner Updates (or the current event name)
-  - Committee Items
+Section titles and standard order: see SKILL.md Hard rules. Prefer the notes' order for standard sections. A reasonable reorder is allowed.
+
 - The last three sections are always Old Business, New Business, and Adjournment, in that order. If one is empty, its body is `None.`
 - An unanticipated major section (for example a special presentation) is inserted where the notes place it. Numbering stays contiguous because the writer emits one uppercase-Roman list. Do not type a Roman heading token such as `II.` or `II)` into the title. A year or other Arabic number that belongs in the title, such as `2027 Membership Pricing`, is title text, not a numbered heading.
 
 ## Render contract
 
-The agent supplies title text only. The writer generates glyphs, spacing, and styles.
+The agent supplies title text only. The writer generates heading prefixes, spacing, and styles.
 
 | Item | Semantic field | What the writer emits |
 |---|---|---|
 | Masthead | `date`, `organization`, `title` | Date at 12pt. Organization and title centered, underlined; organization 14pt bold. |
 | Attendance | `label` plus `groups` or `names` | Label at 12pt. Each group is a bullet whose category prefix is bold 12pt (`Officers: Sam Ortiz`). |
-| Section | `title` | Blank paragraph, then a `HEADING_3` whose text is the title only. One `UPPER_ROMAN` list (`glyphFormat` `%0.`) covers every section. Run override: Arial, 13pt, not bold, `#434343`. Paragraph override: space above 0, space below 0, right indent 30pt. |
+| Section | `title` | Blank paragraph, then a `HEADING_3` whose text is the title only. One `UPPER_ROMAN` list (`glyphFormat` `%0.`) covers every section. Run override on the heading text: Arial, 13pt, not bold, `#434343`. Paragraph override: space above 0, space below 0, right indent 30pt. The heading prefix is the list marker, not typed title text. |
 | Presenter | `text` | Italic normal paragraph, for example `Presented by Alex Rivera.` |
 | Bullet | `text`, `level` | Default disc list. Level is leading tabs, not typed spaces. Body stays Arial 11. |
 | Motion | `body`, optional `verdict` | Plain paragraph at the left margin, 12pt below, no border. The whole line is underlined. `Motion` and `Motion Passes.` or `Motion Fails.` are bold. |
@@ -33,19 +29,19 @@ Named styles on a typical source doc are not the minutes look (`HEADING_3` is 14
 
 Do not use the `BULLET_DISC_CIRCLE_SQUARE` preset in a hand edit. `disc_requests` is the pass that creates disc glyphs, and that pass currently sends `bulletPreset` `BULLET_DISC_CIRCLE_SQUARE`.
 
-Do not leave a section heading as only the raw `HEADING_3` named style. That named style is 14pt, 16pt above, and 4pt below. `requests_for_replace` sets `namedStyleType` to `HEADING_3` with `spaceAbove` 0, `spaceBelow` 0, and `indentEnd` 30, then overrides the run with `HEADING_TEXT_STYLE`: Arial, 13pt, not bold, `#434343`. A blank paragraph is inserted before each section. The format checker resolves a missing run size from the named style, so a copied heading that kept only `HEADING_3` is reported as 14pt.
+Keep run (character formatting) distinct from the paragraph mark (paragraph formatting). `requests_for_replace` styles heading text and stops before the paragraph mark. The Docs API updates a list heading prefix to match the heading text style. Bolding only the heading paragraph mark does not keep the prefix bold while the heading text stays regular. Bolding the heading text and the paragraph mark together makes the prefix bold, and un-bolding the heading text reverts the prefix.
+
+Do not leave a section heading as only the raw `HEADING_3` named style. That named style is 14pt, 16pt above, and 4pt below. The format checker resolves a missing run size from the named style, so a copied heading that kept only `HEADING_3` is reported as 14pt.
 
 ## Bullet voice
 
-Notes are a transcript. Minutes are one bullet per point.
+JSON mapping for discussion. Voice rules: see SKILL.md Minutes voice and structure.
 
 - Level 0 is a short topic label (`Hall rental`, `Volunteer schedule`), not a sentence.
-- Level 1 states the outcome and keeps the roster name of anyone the notes credit, except when one presenter covers the section and the presenter line already names that person. Merge only consecutive turns by the same person, or turns that state the same outcome, into one sentence that still names them unless that one-presenter exception applies. Use neutral, professional language; keep the substance and who took the position.
+- Level 1 states the outcome and keeps the roster name of anyone the notes credit, except when one presenter covers the section and the presenter line already names that person.
 - A line with no speaker stays unattributed. Do not collapse several people's distinct positions into one nameless bullet.
 - Drop placeholder lines. Do not write a bullet that says the notes omitted something.
 - Nesting: see SKILL.md, Minutes voice and structure.
-- If "it" points at a policy, document, or named item, repeat that name.
-- House style: `re-sent`, not `resent`. Capitalize named ritual occasions (`Seuda Shlishit`, `Mincha`). The attendance label is `In attendance:`, without `(In Person)`.
 
 Notes fragment:
 
@@ -66,7 +62,21 @@ Target items:
 
 ## Committee sub-headings
 
-Under Committee Items, standard labels are Events Committee, Education Committee, Gabbai Committee, and Growth Committee. A topic that does not fit those labels gets a custom sub-heading in the notes' own words. Do not force it into a standard category.
+Standard labels and custom sub-headings: see SKILL.md Hard rules. JSON uses a level-0 bullet or a short paragraph in the notes' words. Do not force a topic into a standard category.
+
+When a committee sub-heading is a lettered list item (`UPPER_ALPHA` / `ALPHA` glyph), it uses the same blank-line rule as a section heading: exactly one empty paragraph before it, and no empty paragraph after it. A lettered sub-heading is not a `HEADING_3`.
+
+## Executive-session spacing
+
+The enter motion, in-session discussion, in-session motions, leave motion, and the italic `Executive session concluded` line follow the ordinary body, motion, and blank-line rules. Do not insert an extra blank before the concluded line or after the leave motion. The concluded line is a whole-paragraph italic marker, not a heading.
+
+## Trailing blank
+
+Google Docs keeps one terminal empty paragraph at the end of a tab. That single trailing empty paragraph is not a finding. Two or more trailing empty paragraphs are a finding.
+
+## Bullet nesting
+
+The first bullet in a list run is nesting level 0. A later bullet may stay at the same level, move one level deeper, or return to a parent level. It may not skip a level (0 to 2).
 
 ## Motions
 
@@ -92,12 +102,7 @@ When the notes paste a proposal and say to record the purpose items, write each 
 
 ## Document title
 
-`<Month> <Year> Board Meeting Minutes <YYYYMMDD>`
-
-- `<Month>` is the full month name.
-- `<YYYYMMDD>` is the meeting date.
-
-Example: `April 2026 Board Meeting Minutes 20260412`.
+Pattern: see SKILL.md Hard rules.
 
 ## Worked example
 
@@ -108,7 +113,7 @@ Fictional raw note:
 - jo moved to accept the march minutes, alex seconded, passed
 ```
 
-Semantic items (heading text only; the Roman glyph is not in the JSON):
+Semantic items (heading text only; the Roman heading prefix is not in the JSON):
 
 ```json
 {"kind": "section", "title": "Accept Minutes"}

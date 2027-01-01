@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from .text_check import proofread_paragraph
 from .schema import (
     MinutesDocument,
     _ABSENCE_CATEGORIES,
@@ -282,6 +283,28 @@ def _loaded_word_warnings(texts: tuple[tuple[str, str], ...]) -> list[str]:
     return warnings
 
 
+def _json_proofread_warnings(document: MinutesDocument) -> list[str]:
+    warnings: list[str] = []
+    section_number = 0
+    paragraph_number = 0
+    for item in document.items:
+        if item.kind == "section":
+            section_number += 1
+        text = item.text or item.body or item.title or ""
+        if item.kind in {"bullet", "paragraph", "presenter", "motion"} and text:
+            warnings.extend(
+                proofread_paragraph(
+                    text,
+                    section_number=section_number,
+                    paragraph_number=paragraph_number,
+                    kind=item.kind,
+                    is_bullet=item.kind == "bullet",
+                )
+            )
+        paragraph_number += 1
+    return warnings
+
+
 def draft_check_warnings(document: MinutesDocument) -> tuple[str, ...]:
     """Return draft-check warnings. An empty tuple means nothing was flagged."""
     texts = discussion_texts(document)
@@ -290,4 +313,5 @@ def draft_check_warnings(document: MinutesDocument) -> tuple[str, ...]:
     warnings.extend(_motion_outcome_warnings(document))
     warnings.extend(_speaker_warnings(document, texts))
     warnings.extend(_loaded_word_warnings(texts))
+    warnings.extend(_json_proofread_warnings(document))
     return tuple(warnings)

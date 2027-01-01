@@ -1,12 +1,12 @@
 # MSJC Board Secretary
 
-Keyword-triggered skill plus a guarded Google Docs tab writer. The skill drafts semantic JSON. `write_tab.py` is the only write path. `docs_mcp.py` exposes `read_doc` only.
+Keyword-triggered skill plus a guarded Google Docs tab writer. The skill drafts semantic JSON. `write_tab.py` is the only write path, except the narrow suggestion accept/reject command documented in the skill's `review-round.md`. `docs_mcp.py` exposes `read_doc` only.
 
 ## Semantic JSON
 
 `schemaVersion` must be `1`. Each item is one of `masthead`, `attendance`, `section`, `presenter`, `bullet`, `motion`, or `paragraph`. The agent does not supply character offsets or style spans. A paragraph may set `"italic": true` to italicize the whole line. `attendance` uses categorized `groups` or a flat `names` list, not both. See `sample_minutes.json` for a fictional meeting.
 
-Unknown versions, kinds, or fields fail the load. Bullet `level` is 0–3. Motion `verdict` is `passes`, `fails`, or omitted. `passes` needs a recorded adoption in this motion's outcome clause. `fails` needs a recorded lost vote. A seconder alone earns no verdict. A lack of a second is not a recorded vote and is not `Motion Fails.` A motion with no recorded outcome has no verdict.
+Unknown versions, kinds, or fields fail the load. Bullet `level` is 0–3. Motion `verdict` is `passes`, `fails`, or omitted; `schema.motion_verdict_is_earned` is the check.
 
 ## Guarded CLI
 
@@ -23,13 +23,14 @@ A write also needs all of:
 - `--write`
 - `--document-id`
 - `--expected-document-title` (must match the live title exactly)
-- `--input-tab` and `--output-tab` (different tab ids; the live output tab title must match exactly)
+- `--output-tab` (the live output tab title must match exactly)
+- `--input-tab` when the Notes tab is present; optional for a saved-JSON rewrite or transfer after Notes has been deleted
 - `--confirmed-document-title` and `--confirmed-output-tab`, equal to that document title and that output tab, unless the person types both at the prompt
 - input JSON under `Sensitive/` or outside the repo
 
 Before a dry-run or a write, the script refuses an absent person credited with a speaking part (the whole name only; mentioning them is allowed), a `___` or `XXX` placeholder, an attendance label other than `In attendance:`, a presenter line that is not `Presented by <name>.`, a markdown or Roman heading in a section title, or closing sections other than Old Business, New Business, and Adjournment. An empty attendance label fails the JSON load. An empty closing section is the paragraph `None.` exactly. A whitespace near-miss is refused. The check does not guess what the meeting will discuss. Draft-check warnings print on the dry-run and, on a write, on stderr. They do not refuse the write.
 
-Every `batchUpdate` sends `writeControl.requiredRevisionId` from the preceding read. Later passes re-read the document and refuse if the title or the pinned output tab changed. If pass 1 succeeds and a later pass fails, reread the live tab and reconcile intervening edits before re-running the same command. Pass 1 replaces the output tab, so a clean retry rebuilds it.
+Every `batchUpdate` sends `writeControl.requiredRevisionId` from the preceding read. Later passes re-read the document and refuse if the title or the pinned output tab changed. If the initial tab replacement succeeds and a follow-up formatting step fails, reread the live tab and reconcile intervening edits before re-running the same command. The initial tab replacement rebuilds the output tab, so a clean retry rebuilds it.
 
 Defaults: client JSON `Sensitive/credentials.json`, token `Sensitive/google/gdocs_token.json`. Override the token with `--token`. The CLI does not build a client file from environment variables.
 
@@ -45,7 +46,9 @@ After every successful write or replace, the script re-reads the output tab and 
 python python/msjc_board_secretary/write_tab.py --check-format --document-id DOC --expected-document-title 'April 2026 Board Meeting Minutes 20260412' --output-tab Minutes
 ```
 
-That command does not write, and it reads only the named output tab. The report says what was checked, what departed, and what could not be checked. If the format was not verified, the standalone command exits nonzero. After a successful write, a failed re-read still leaves the write in place and the command exits 0.
+That command does not write, and it reads only the named output tab. The report says what was checked, what departed, and what could not be checked. Findings name the section number and paragraph number. They do not quote minutes text. If the format was not verified, the standalone command exits nonzero. After a successful write, a failed re-read still leaves the write in place and the command exits 0.
+
+A full rewrite or transfer refuses when the target tab has pending suggestions or open comments, and when comments cannot be listed. `--preview-accepted-suggestions` is a read-only format check with suggestions previewed as accepted. `--accept-suggestions` and `--reject-suggestions` need `--write` and the exact ids Jon approved. Transfer uses `--transfer-from-document-id`, `--transfer-from-document-title`, and `--transfer-from-tab`.
 
 ## Revisions CLI
 
@@ -74,7 +77,7 @@ Defaults:
 
 The first run that needs a token opens a one-time consent through this CLI and saves that token. The consent screen is forced (`prompt=consent`). The prompt waits 300 seconds and then exits if nobody approves it. `reauth.py` does not do it. `reauth.py` updates the writer token (`Sensitive/google/gdocs_token.json`) for the Docs and `drive.file` scopes. If this token's refresh fails, move the drive read-only token file aside and run the revisions command again.
 
-`list` prints the doc name, revision count, and each revision id, time, and display name. `export` writes one file per revision and prints the path. `comments` writes `comments.json` (comment text and replies) and prints the path. Do not print full minutes or comments into chat. Summarize, and say which listed revisions were checked. Drive coalesces micro-edits, so an unlisted edit was not a separate revision.
+`list` prints the doc name, revision count, and each revision id, time, and display name. `export` writes one file per revision and prints the path. `comments` writes `comments.json` (comment text and replies) and prints the path. Do not print full minutes or comments into chat. Summarize, and say which listed revisions were checked. Drive groups quick back-to-back edits into one saved version, so an unlisted edit was not a separate revision.
 
 ## Local read-only MCP
 

@@ -117,6 +117,26 @@ class BuilderTests(unittest.TestCase):
             self.assertAlmostEqual(color["red"], 0x43 / 255)
             self.assertAlmostEqual(color["green"], 0x43 / 255)
             self.assertAlmostEqual(color["blue"], 0x43 / 255)
+        heading_styles = [
+            req["updateTextStyle"]
+            for req in reqs
+            if req.get("updateTextStyle", {}).get("fields")
+            == "bold,fontSize,weightedFontFamily,foregroundColor"
+        ]
+        heading_paragraphs = [
+            req["updateParagraphStyle"]
+            for req in reqs
+            if req.get("updateParagraphStyle", {})
+            .get("paragraphStyle", {})
+            .get("namedStyleType")
+            == "HEADING_3"
+        ]
+        self.assertEqual(len(heading_styles), len(heading_paragraphs))
+        for text_style, paragraph_style in zip(heading_styles, heading_paragraphs):
+            self.assertEqual(
+                text_style["range"]["endIndex"],
+                paragraph_style["range"]["endIndex"] - 1,
+            )
 
     def test_nested_bullet_requests(self) -> None:
         paragraphs = document_to_paragraphs(

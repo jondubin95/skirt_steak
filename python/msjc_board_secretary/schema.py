@@ -214,29 +214,20 @@ def _seconder_hit_is_negated(body: str, match: re.Match[str]) -> bool:
 
 
 def motion_passes_is_earned(body: str) -> bool:
-    """True when `passes` may render `Motion Passes.`
-
-    Needs adoption evidence in this motion's outcome clause. A seconder
-    alone is not enough. A no-second death is not an adoption.
-    """
     return _has_recorded_adoption(body)
 
 
 def motion_fails_is_earned(body: str) -> bool:
-    """True when `fails` may render `Motion Fails.`
-
-    Needs a recorded lost vote. A seconder alone is not enough. A
-    no-second death is not `Motion Fails.`
-    """
     return _has_recorded_loss(body)
 
 
 def motion_verdict_is_earned(body: str, verdict: str | None = None) -> bool:
     """True when `verdict` matches a recorded outcome in `body`.
 
-    A seconder alone earns no verdict. `passes` needs adoption evidence.
-    `fails` needs a recorded lost vote. A no-second death earns neither.
-    When `verdict` is omitted, True if either outcome is earned.
+    A seconder alone earns no verdict. `passes` needs adoption evidence in
+    this motion's outcome clause. `fails` needs a recorded lost vote. A
+    no-second death earns neither and is not `Motion Fails.` When `verdict`
+    is omitted, True if either outcome is earned.
     """
     if verdict == "passes":
         return motion_passes_is_earned(body)

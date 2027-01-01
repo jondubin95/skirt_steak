@@ -10,6 +10,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .builder import paragraph_text, tabs_matching_title
+from .findings import finding as format_finding
+from .findings import location_label
+from .text_check import proofread_parsed_paragraphs
 from .format_spec import (
     ATTENDANCE_FONT_SIZE_PT,
     ATTENDANCE_LABEL,
@@ -46,6 +49,9 @@ CHECKED_RULES = (
     "None. is not a list item",
     "introductory paragraph directly under a heading with space after",
     "heading glyph bold, when the API returns that style",
+    "one empty paragraph before a lettered committee sub-heading",
+    "bullet nesting does not skip a level",
+    "live-tab mechanical proofread, reported as warnings",
 )
 
 
@@ -221,11 +227,15 @@ def _check_runs(
     matches,
     format_actual,
     *,
+    section_number: int = 0,
     report_missing_runs: bool = True,
 ) -> None:
     if not runs:
         if report_missing_runs:
-            _append_once(report.could_not_check, f"{_label(index, kind)}: {rule}")
+            _append_once(
+                report.could_not_check,
+                f"{_label(index, kind, section_number)}: {rule}",
+            )
         return
     missing_source = None
     wrong_value = None
@@ -238,12 +248,19 @@ def _check_runs(
     if missing_source is not None:
         _append_once(
             report.could_not_check,
-            f"{_label(index, kind)}: {rule} ({missing_source})",
+            f"{_label(index, kind, section_number)}: {rule} ({missing_source})",
         )
     if wrong_value is not None:
         _append_once(
             report.findings,
-            _finding(index, kind, rule, expected, format_actual(wrong_value)),
+            _finding(
+                index,
+                kind,
+                rule,
+                expected,
+                format_actual(wrong_value),
+                section_number,
+            ),
         )
 
 
@@ -255,6 +272,7 @@ def _check_run_font_size(
     named_text: dict[str, Any],
     expected: float,
     rule: str,
+    section_number: int = 0,
 ) -> None:
     def inspect(run: dict[str, Any]) -> tuple[float | None, str]:
         size_value, size_source = _resolved_text_value(
@@ -273,6 +291,7 @@ def _check_run_font_size(
         inspect,
         lambda size: _near(size, expected),
         lambda size: f"{size:g}pt",
+        section_number=section_number,
     )
 
 
@@ -283,6 +302,7 @@ def _check_run_font_family(
     runs: list[dict[str, Any]],
     named_text: dict[str, Any],
     rule: str,
+    section_number: int = 0,
 ) -> None:
     def inspect(run: dict[str, Any]) -> tuple[str | None, str]:
         return _resolved_font_family(run.get("textStyle") or {}, named_text)
@@ -297,19 +317,51 @@ def _check_run_font_family(
         inspect,
         lambda family: family.casefold() == FONT_FAMILY.casefold(),
         str,
+        section_number=section_number,
     )
 
 
-def _label(index: int, kind: str) -> str:
-    return f"paragraph {index} ({kind})"
+def _label(index: int, kind: str, section_number: int = 0) -> str:
+    return location_label(section_number, index, kind)
 
 
-def _finding(index: int, kind: str, rule: str, expected: str, actual: str) -> str:
-    return f"{_label(index, kind)}: {rule}: expected {expected}, actual {actual}"
+def _finding(
+    index: int,
+    kind: str,
+    rule: str,
+    expected: str,
+    actual: str,
+    section_number: int = 0,
+) -> str:
+    return format_finding(section_number, index, kind, rule, expected, actual)
 
 
 def _is_heading(item: dict[str, Any]) -> bool:
     return (item["style"].get("namedStyleType") or "NORMAL_TEXT") == HEADING_NAMED_STYLE
+
+
+def _glyph_type(item: dict[str, Any], lists: dict[str, Any]) -> str | None:
+    bullet = item.get("bullet") or {}
+    list_id = bullet.get("listId")
+    nesting = int(bullet.get("nestingLevel") or 0)
+    levels = ((lists.get(list_id) or {}).get("listProperties") or {}).get(
+        "nestingLevels"
+    ) or []
+    if 0 <= nesting < len(levels):
+        glyph = levels[nesting].get("glyphType")
+        if glyph:
+            return str(glyph)
+    return None
+
+
+def _is_lettered_subheading(item: dict[str, Any], lists: dict[str, Any]) -> bool:
+    if item.get("empty") or _is_heading(item):
+        return False
+    return _glyph_type(item, lists) in {"ALPHA", "UPPER_ALPHA"}
+
+
+def _owns_leading_blank(item: dict[str, Any]) -> bool:
+    return _is_heading(item) or bool(item.get("lettered"))
 
 
 def _paragraph_kind(item: dict[str, Any], attendance: bool = False) -> str:
@@ -363,8 +415,17 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
                 "style": paragraph.get("paragraphStyle") or {},
                 "bullet": paragraph.get("bullet"),
                 "runs": _runs(paragraph),
+                "paragraph": paragraph,
             }
         )
+    for item in parsed:
+        item["lettered"] = _is_lettered_subheading(item, lists)
+
+    section_number = 0
+    for item in parsed:
+        if _is_heading(item):
+            section_number += 1
+        item["section"] = section_number
 
     attendance_indexes = _attendance_indexes(parsed)
     heading_seen = False
@@ -415,7 +476,14 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
         if text.strip() == "None." and item["bullet"] is not None:
             _append_once(
                 report.findings,
-                _finding(index, "body", "None. list membership", "none", "list item"),
+                _finding(
+                    index,
+                    "body",
+                    "None. list membership",
+                    "none",
+                    "list item",
+                    item["section"],
+                ),
             )
 
         if _is_presenter(text):
@@ -427,6 +495,9 @@ def check_minutes_format(document: dict[str, Any], output_tab: str) -> FormatRep
             _check_intro(report, index, item, named_paragraph)
 
     _check_blank_runs(report, parsed, body_started_at)
+    _check_lettered_subheadings(report, parsed)
+    _check_bullet_nesting(report, parsed)
+    report.findings.extend(proofread_parsed_paragraphs(parsed))
 
     if not heading_seen:
         report.findings.append(
@@ -467,6 +538,7 @@ def _check_paragraph_dimensions(
     rules: tuple[tuple[str, float, str], ...],
     *,
     missing_indent_as_zero: bool = False,
+    section_number: int = 0,
 ) -> None:
     for field_name, expected, rule in rules:
         actual, source = _resolved_paragraph_value(style, named_paragraph, field_name)
@@ -482,13 +554,21 @@ def _check_paragraph_dimensions(
             source = "default zero"
         if actual is None:
             _append_once(
-                report.could_not_check, f"{_label(index, kind)}: {rule} ({source})"
+                report.could_not_check,
+                f"{_label(index, kind, section_number)}: {rule} ({source})",
             )
             continue
         if not _near(actual, expected):
             _append_once(
                 report.findings,
-                _finding(index, kind, rule, f"{expected:g}pt", f"{actual:g}pt"),
+                _finding(
+                    index,
+                    kind,
+                    rule,
+                    f"{expected:g}pt",
+                    f"{actual:g}pt",
+                    section_number,
+                ),
             )
 
 
@@ -503,6 +583,7 @@ def _check_heading(
 ) -> bool:
     kind = "heading"
     style = item["style"]
+    section_number = int(item.get("section") or 0)
     _check_paragraph_dimensions(
         report,
         index,
@@ -514,17 +595,26 @@ def _check_heading(
             ("spaceBelow", HEADING_SPACE_BELOW_PT, "heading space below"),
             ("indentEnd", HEADING_INDENT_END_PT, "heading right indent"),
         ),
+        section_number=section_number,
     )
     if item.get("bullet") is None:
         _append_once(
             report.findings,
-            _finding(index, kind, "heading list", "a numbered heading", "none"),
+            _finding(
+                index,
+                kind,
+                "heading list",
+                "a numbered heading",
+                "none",
+                section_number,
+            ),
         )
 
     runs = item["runs"]
     if not runs:
         _append_once(
-            report.could_not_check, f"{_label(index, kind)}: heading text style"
+            report.could_not_check,
+            f"{_label(index, kind, section_number)}: heading text style",
         )
     else:
         _check_run_font_size(
@@ -535,9 +625,16 @@ def _check_heading(
             named_text,
             HEADING_FONT_SIZE_PT,
             "heading font size",
+            section_number,
         )
         _check_run_font_family(
-            report, index, kind, runs, named_text, "heading font family"
+            report,
+            index,
+            kind,
+            runs,
+            named_text,
+            "heading font family",
+            section_number,
         )
         _check_runs(
             report,
@@ -552,6 +649,7 @@ def _check_heading(
             ),
             lambda bold: bold == HEADING_BOLD,
             str,
+            section_number=section_number,
             report_missing_runs=False,
         )
 
@@ -574,6 +672,7 @@ def _check_heading(
             inspect_color,
             _color_matches,
             _hex,
+            section_number=section_number,
             report_missing_runs=False,
         )
 
@@ -593,6 +692,7 @@ def _check_heading(
                 "heading glyph bold",
                 str(HEADING_GLYPH_BOLD),
                 str(glyph_bold),
+                section_number,
             ),
         )
     return reported_missing_glyph
@@ -643,6 +743,7 @@ def _check_blank_before_heading(
                 "empty paragraphs before heading",
                 "1",
                 str(empty_before),
+                int(parsed[index].get("section") or 0),
             ),
         )
 
@@ -679,7 +780,7 @@ def _check_blank_runs(
         following = parsed[index] if index < len(parsed) else None
         # The next heading owns every blank run that sits in front of it,
         # including a run that is also after the previous heading.
-        if following is not None and _is_heading(following):
+        if following is not None and _owns_leading_blank(following):
             continue
         if previous is not None and _is_heading(previous):
             _append_once(
@@ -690,6 +791,7 @@ def _check_blank_runs(
                     "empty paragraph after heading",
                     "none",
                     str(run_length),
+                    int(previous.get("section") or 0),
                 ),
             )
             continue
@@ -702,6 +804,7 @@ def _check_blank_runs(
                     "empty paragraph after presenter",
                     "none",
                     str(run_length),
+                    int(previous.get("section") or 0),
                 ),
             )
             continue
@@ -714,12 +817,19 @@ def _check_blank_runs(
                     "empty paragraph before motion",
                     "none",
                     str(run_length),
+                    int(following.get("section") or 0),
                 ),
             )
+            continue
+        if following is None and run_length == 1:
+            # Docs keeps one terminal empty paragraph.
             continue
         target_index = index if following is not None else run_start
         target_kind = (
             _paragraph_kind(following) if following is not None else "blank"
+        )
+        target_section = int(
+            (following or parsed[run_start]).get("section") or 0
         )
         _append_once(
             report.findings,
@@ -729,8 +839,94 @@ def _check_blank_runs(
                 "unexpected blank",
                 "none",
                 str(run_length),
+                target_section,
             ),
         )
+
+
+def _check_lettered_subheadings(
+    report: FormatReport, parsed: list[dict[str, Any]]
+) -> None:
+    for index, item in enumerate(parsed):
+        if not item.get("lettered"):
+            continue
+        empty_before = 0
+        cursor = index - 1
+        while cursor >= 0 and parsed[cursor]["empty"]:
+            empty_before += 1
+            cursor -= 1
+        if empty_before != 1:
+            _append_once(
+                report.findings,
+                _finding(
+                    index,
+                    "subheading",
+                    "empty paragraphs before lettered sub-heading",
+                    "1",
+                    str(empty_before),
+                    int(item.get("section") or 0),
+                ),
+            )
+        if index + 1 < len(parsed) and parsed[index + 1]["empty"]:
+            following = parsed[index + 2] if index + 2 < len(parsed) else None
+            if following is None or not _owns_leading_blank(following):
+                _append_once(
+                    report.findings,
+                    _finding(
+                        index,
+                        "subheading",
+                        "empty paragraph after lettered sub-heading",
+                        "none",
+                        "1",
+                        int(item.get("section") or 0),
+                    ),
+                )
+
+
+def _check_bullet_nesting(
+    report: FormatReport, parsed: list[dict[str, Any]]
+) -> None:
+    previous_level: int | None = None
+    in_run = False
+    for index, item in enumerate(parsed):
+        if (
+            item.get("empty")
+            or item.get("bullet") is None
+            or _is_heading(item)
+            or item.get("lettered")
+        ):
+            in_run = False
+            previous_level = None
+            continue
+        level = int((item.get("bullet") or {}).get("nestingLevel") or 0)
+        section_number = int(item.get("section") or 0)
+        if not in_run:
+            if level != 0:
+                _append_once(
+                    report.findings,
+                    _finding(
+                        index,
+                        "bullet",
+                        "bullet nesting",
+                        "level 0 at the start of a list",
+                        f"level {level}",
+                        section_number,
+                    ),
+                )
+            in_run = True
+        elif previous_level is not None and level > previous_level + 1:
+            _append_once(
+                report.findings,
+                _finding(
+                    index,
+                    "bullet",
+                    "bullet nesting",
+                    f"level {previous_level} or {previous_level + 1}",
+                    f"level {level}",
+                    section_number,
+                ),
+            )
+        previous_level = level
 
 
 def _check_attendance(
@@ -742,6 +938,7 @@ def _check_attendance(
     text = item["text"]
     runs = item["runs"]
     kind = "attendance"
+    section_number = int(item.get("section") or 0)
     _check_run_font_size(
         report,
         index,
@@ -750,16 +947,30 @@ def _check_attendance(
         named_text,
         ATTENDANCE_FONT_SIZE_PT,
         "attendance font size",
+        section_number,
     )
     _check_run_font_family(
-        report, index, kind, runs, named_text, "attendance font family"
+        report,
+        index,
+        kind,
+        runs,
+        named_text,
+        "attendance font family",
+        section_number,
     )
     if item["bullet"] is not None and ":" in text and runs:
         prefix_end = text.index(":") + 1
         if not _prefix_is_bold(runs, named_text, prefix_end):
             _append_once(
                 report.findings,
-                _finding(index, kind, "attendance category bold", "True", "False"),
+                _finding(
+                    index,
+                    kind,
+                    "attendance category bold",
+                    "True",
+                    "False",
+                    section_number,
+                ),
             )
 
 
@@ -770,6 +981,7 @@ def _check_body_size(
     named_text: dict[str, Any],
     kind: str,
 ) -> None:
+    section_number = int(item.get("section") or 0)
     _check_run_font_size(
         report,
         index,
@@ -778,9 +990,16 @@ def _check_body_size(
         named_text,
         BODY_FONT_SIZE_PT,
         f"{kind} font size",
+        section_number,
     )
     _check_run_font_family(
-        report, index, kind, item["runs"], named_text, f"{kind} font family"
+        report,
+        index,
+        kind,
+        item["runs"],
+        named_text,
+        f"{kind} font family",
+        section_number,
     )
 
 
@@ -814,9 +1033,16 @@ def _check_date(
         named_text,
         DATE_FONT_SIZE_PT,
         "date font size",
+        int(item.get("section") or 0),
     )
     _check_run_font_family(
-        report, index, "date", item["runs"], named_text, "date font family"
+        report,
+        index,
+        "date",
+        item["runs"],
+        named_text,
+        "date font family",
+        int(item.get("section") or 0),
     )
 
 
@@ -827,10 +1053,18 @@ def _check_motion(
     named_paragraph: dict[str, Any],
 ) -> None:
     kind = "motion"
+    section_number = int(item.get("section") or 0)
     if item.get("bullet") is not None:
         _append_once(
             report.findings,
-            _finding(index, kind, "motion list membership", "none", "list item"),
+            _finding(
+                index,
+                kind,
+                "motion list membership",
+                "none",
+                "list item",
+                section_number,
+            ),
         )
     _check_paragraph_dimensions(
         report,
@@ -844,6 +1078,7 @@ def _check_motion(
             ("indentFirstLine", MOTION_INDENT_FIRST_LINE_PT, "motion first-line indent"),
         ),
         missing_indent_as_zero=True,
+        section_number=section_number,
     )
 
 
@@ -872,4 +1107,5 @@ def _check_intro(
         item["style"],
         named_paragraph,
         (("spaceBelow", INTRO_SPACE_BELOW_PT, "introductory space after"),),
+        section_number=int(item.get("section") or 0),
     )
