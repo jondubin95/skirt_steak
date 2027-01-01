@@ -4,7 +4,7 @@ Deterministic rules for the Board Secretary skill. The writer turns semantic JSO
 
 ## Section order
 
-- Order standard sections as they appear in the notes:
+- Prefer the notes' order for standard sections. A reasonable reorder is allowed:
   - D'var Torah
   - Accept Minutes
   - Executive Director Update
@@ -40,7 +40,7 @@ Do not leave a section heading as only the raw `HEADING_3` named style. That nam
 Notes are a transcript. Minutes are one bullet per point.
 
 - Level 0 is a short topic label (`Hall rental`, `Volunteer schedule`), not a sentence.
-- Level 1 states the outcome and keeps the roster name of anyone the notes credit. Merge only consecutive turns by the same person, or turns that state the same outcome, into one sentence that still names them. Use neutral, professional language; keep the substance and who took the position.
+- Level 1 states the outcome and keeps the roster name of anyone the notes credit, except when one presenter covers the section and the presenter line already names that person. Merge only consecutive turns by the same person, or turns that state the same outcome, into one sentence that still names them unless that one-presenter exception applies. Use neutral, professional language; keep the substance and who took the position.
 - A line with no speaker stays unattributed. Do not collapse several people's distinct positions into one nameless bullet.
 - Drop placeholder lines. Do not write a bullet that says the notes omitted something.
 - Nesting: see SKILL.md, Minutes voice and structure.
@@ -88,7 +88,7 @@ A presenter line names only the person who presented. People who spoke, asked qu
 
 ## Proposals
 
-When the notes paste a proposal and say to record the purpose items, write each purpose. Do not reprint the full current and proposed quotations. If a purpose sentence is cut off in the notes, leave it cut off.
+When the notes paste a proposal and say to record the purpose items, write each purpose. Do not reprint the full current and proposed quotations. If a purpose sentence is cut off in the notes, leave it cut off. When a written proposal was discussed, the shared document the secretary names can be the primary source for the summary.
 
 ## Document title
 
