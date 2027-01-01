@@ -14,15 +14,10 @@ from .format_spec import ATTENDANCE_LABEL, HEADING_NAMED_STYLE
 from .review_guard import tab_pending_suggestion_ids
 from .schema import SchemaError, load_minutes_document
 
-STOP_KINDS = (
-    "inline bold, italic, or underline",
-    "hyperlink",
-    "table",
-    "image",
-    "footnote",
-    "pending suggestion",
-    "open comment",
+_KNOWN_ELEMENT_KEYS = frozenset(
+    {"startIndex", "endIndex", "textRun", "paragraph"}
 )
+_EXECUTIVE_MARKER = "Executive session concluded"
 
 
 class DraftReadError(ValueError):
@@ -36,58 +31,44 @@ def _stop(section_number: int, paragraph_number: int, reason: str) -> None:
     )
 
 
-def _run_flags(run: dict[str, Any]) -> tuple[bool, bool, bool, bool]:
-    style = run.get("textStyle") or {}
-    link = bool(style.get("link") or run.get("link"))
-    return (
-        bool(style.get("bold")),
-        bool(style.get("italic")),
-        bool(style.get("underline")),
-        link,
-    )
+def _run_style(run: dict[str, Any]) -> dict[str, Any]:
+    return run.get("textStyle") or {}
 
 
-def _paragraph_runs(paragraph: dict[str, Any]) -> list[dict[str, Any]]:
-    runs = []
-    for element in paragraph.get("elements") or []:
-        if element.get("inlineObjectElement"):
-            runs.append({"inlineObject": True})
-            continue
-        if element.get("footnoteReference"):
-            runs.append({"footnote": True})
-            continue
-        run = element.get("textRun")
-        if run:
-            runs.append(run)
-    return runs
+def _paragraph_elements(paragraph: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(paragraph.get("elements") or [])
 
 
-def _whole_italic(runs: list[dict[str, Any]], text: str) -> bool:
-    if not text.strip():
-        return False
+def _whole_italic(elements: list[dict[str, Any]]) -> bool:
     saw_text = False
-    for run in runs:
+    for element in elements:
+        run = element.get("textRun") or {}
         content = (run.get("content") or "").rstrip("\n")
         if not content:
             continue
         saw_text = True
-        _bold, italic, underline, link = _run_flags(run)
-        if link or underline or not italic:
+        style = _run_style(run)
+        if style.get("link") or style.get("underline") or not style.get("italic"):
+            return False
+        if style.get("bold") or style.get("strikethrough"):
             return False
     return saw_text
 
 
-def _has_mixed_character_style(runs: list[dict[str, Any]]) -> bool:
-    for run in runs:
+def _unsupported_character_style(elements: list[dict[str, Any]]) -> str | None:
+    for element in elements:
+        run = element.get("textRun") or {}
         content = (run.get("content") or "").rstrip("\n")
         if not content:
             continue
-        bold, italic, underline, link = _run_flags(run)
-        if link:
-            return True
-        if bold or italic or underline:
-            return True
-    return False
+        style = _run_style(run)
+        if style.get("link") or run.get("link"):
+            return "hyperlink"
+        if style.get("strikethrough"):
+            return "strikethrough"
+        if style.get("bold") or style.get("italic") or style.get("underline"):
+            return "inline bold, italic, or underline"
+    return None
 
 
 def _motion_body_and_verdict(text: str) -> tuple[str, str | None]:
@@ -102,25 +83,39 @@ def _motion_body_and_verdict(text: str) -> tuple[str, str | None]:
     return body, verdict
 
 
-def _is_enter_motion(text: str) -> bool:
+def _is_executive_motion(text: str) -> bool:
     folded = text.casefold()
-    return folded.startswith("motion:") and "executive session" in folded and (
-        "enter" in folded or "go into" in folded or "convene" in folded
-    )
+    return folded.startswith("motion:") and "executive session" in folded
 
 
-def _is_leave_motion(text: str) -> bool:
-    folded = text.casefold()
-    return folded.startswith("motion:") and "executive session" in folded and (
-        "leave" in folded or "exit" in folded or "adjourn executive" in folded
-    )
+def _flush_attendance(
+    items: list[dict[str, Any]],
+    attendance_groups: list[dict[str, Any]],
+    attendance_names: list[str],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    if attendance_groups:
+        items.append(
+            {
+                "kind": "attendance",
+                "label": ATTENDANCE_LABEL,
+                "groups": attendance_groups,
+            }
+        )
+    elif attendance_names:
+        items.append(
+            {
+                "kind": "attendance",
+                "label": ATTENDANCE_LABEL,
+                "names": attendance_names,
+            }
+        )
+    return [], []
 
 
 def read_minutes_tab(
     tab: dict[str, Any],
     *,
     open_comments: list[dict[str, Any]] | None,
-    exclude_executive_session_discussion: bool = True,
 ) -> dict[str, Any]:
     """Return schemaVersion 1 JSON parsed from one live tab."""
     if tab_pending_suggestion_ids(tab):
@@ -140,6 +135,7 @@ def read_minutes_tab(
     section_number = 0
     paragraph_number = 0
     attendance_groups: list[dict[str, Any]] = []
+    attendance_names: list[str] = []
     in_attendance = False
     in_executive_session = False
     date_text = ""
@@ -148,49 +144,58 @@ def read_minutes_tab(
     saw_masthead = False
 
     for element in content:
+        extra = set(element) - _KNOWN_ELEMENT_KEYS - {"table", "sectionBreak"}
+        if extra:
+            _stop(section_number, paragraph_number, "unsupported structure")
         if element.get("table"):
             _stop(section_number, paragraph_number, "table")
+        if "sectionBreak" in element and "paragraph" not in element:
+            continue
         paragraph = element.get("paragraph")
         if not paragraph:
-            paragraph_number += 1
-            continue
+            _stop(section_number, paragraph_number, "unsupported structure")
+        elements = _paragraph_elements(paragraph)
+        for run_el in elements:
+            unknown = set(run_el) - {"startIndex", "endIndex", "textRun"}
+            if unknown:
+                reason = "image" if "inlineObjectElement" in unknown else "unsupported element"
+                if "footnoteReference" in unknown:
+                    reason = "footnote"
+                if "person" in unknown or "richLink" in unknown or "dateElement" in unknown:
+                    reason = "smart chip"
+                _stop(section_number, paragraph_number, reason)
+
         text = paragraph_text(paragraph).rstrip("\n")
         stripped = text.strip()
         named = (paragraph.get("paragraphStyle") or {}).get("namedStyleType") or ""
-        runs = _paragraph_runs(paragraph)
-        if any(run.get("inlineObject") for run in runs):
-            _stop(section_number, paragraph_number, "image")
-        if any(run.get("footnote") for run in runs):
-            _stop(section_number, paragraph_number, "footnote")
-        if any(_run_flags(run)[3] for run in runs if "content" in run):
-            _stop(section_number, paragraph_number, "hyperlink")
 
         if not stripped:
-            if in_attendance and attendance_groups:
-                items.append(
-                    {
-                        "kind": "attendance",
-                        "label": ATTENDANCE_LABEL,
-                        "groups": attendance_groups,
-                    }
+            if in_attendance:
+                attendance_groups, attendance_names = _flush_attendance(
+                    items, attendance_groups, attendance_names
                 )
-                attendance_groups = []
                 in_attendance = False
             paragraph_number += 1
             continue
 
+        if "executive session" in stripped.casefold() and not (
+            _is_executive_motion(stripped) or stripped == _EXECUTIVE_MARKER
+        ):
+            raise DraftReadError(
+                "transfer stopped: executive-session content needs the manual checklist"
+            )
+
         if named == HEADING_NAMED_STYLE:
-            if in_attendance and attendance_groups:
-                items.append(
-                    {
-                        "kind": "attendance",
-                        "label": ATTENDANCE_LABEL,
-                        "groups": attendance_groups,
-                    }
+            if in_attendance:
+                attendance_groups, attendance_names = _flush_attendance(
+                    items, attendance_groups, attendance_names
                 )
-                attendance_groups = []
+                in_attendance = False
+            if in_executive_session:
+                raise DraftReadError(
+                    "transfer stopped: executive-session content needs the manual checklist"
+                )
             section_number += 1
-            in_attendance = False
             items.append({"kind": "section", "title": stripped})
             paragraph_number += 1
             continue
@@ -240,17 +245,16 @@ def read_minutes_tab(
                         ],
                     }
                 )
+            else:
+                attendance_names.extend(
+                    name.strip() for name in stripped.split(",") if name.strip()
+                )
             paragraph_number += 1
             continue
         if in_attendance:
-            if attendance_groups:
-                items.append(
-                    {
-                        "kind": "attendance",
-                        "label": ATTENDANCE_LABEL,
-                        "groups": attendance_groups,
-                    }
-                )
+            attendance_groups, attendance_names = _flush_attendance(
+                items, attendance_groups, attendance_names
+            )
             in_attendance = False
 
         if stripped.startswith("Presented by "):
@@ -259,23 +263,41 @@ def read_minutes_tab(
             continue
 
         if stripped.startswith("Motion:"):
-            if exclude_executive_session_discussion and _is_enter_motion(stripped):
+            if _is_executive_motion(stripped) and not in_executive_session:
                 in_executive_session = True
+                body, verdict = _motion_body_and_verdict(stripped)
+                motion: dict[str, Any] = {"kind": "motion", "body": body}
+                if verdict:
+                    motion["verdict"] = verdict
+                items.append(motion)
+                paragraph_number += 1
+                continue
+            if in_executive_session:
+                if _is_executive_motion(stripped):
+                    body, verdict = _motion_body_and_verdict(stripped)
+                    motion = {"kind": "motion", "body": body}
+                    if verdict:
+                        motion["verdict"] = verdict
+                    items.append(motion)
+                    in_executive_session = False
+                    paragraph_number += 1
+                    continue
+                raise DraftReadError(
+                    "transfer stopped: executive-session content needs the manual checklist"
+                )
             body, verdict = _motion_body_and_verdict(stripped)
-            motion: dict[str, Any] = {"kind": "motion", "body": body}
+            motion = {"kind": "motion", "body": body}
             if verdict:
                 motion["verdict"] = verdict
             items.append(motion)
-            if exclude_executive_session_discussion and _is_leave_motion(stripped):
-                in_executive_session = False
             paragraph_number += 1
             continue
 
-        if stripped == "Executive session concluded":
+        if stripped == _EXECUTIVE_MARKER:
             items.append(
                 {
                     "kind": "paragraph",
-                    "text": "Executive session concluded",
+                    "text": _EXECUTIVE_MARKER,
                     "italic": True,
                 }
             )
@@ -283,44 +305,41 @@ def read_minutes_tab(
             paragraph_number += 1
             continue
 
-        if in_executive_session and exclude_executive_session_discussion:
-            paragraph_number += 1
-            continue
+        if in_executive_session:
+            raise DraftReadError(
+                "transfer stopped: executive-session content needs the manual checklist"
+            )
 
-        is_special = stripped.startswith("Motion:") or stripped.startswith(
-            "Presented by "
-        )
-        if (
-            not is_special
-            and stripped != "Executive session concluded"
-            and _has_mixed_character_style(runs)
-            and not _whole_italic(runs, text)
+        style_problem = _unsupported_character_style(elements)
+        if style_problem and not (
+            paragraph.get("bullet") is None and _whole_italic(elements)
         ):
-            # Attendance category bold is handled above. Ordinary body and
+            # Motions and presenters are handled above. Attendance category
+            # bold is handled in the attendance block. Ordinary body and
             # bullets may not carry inline character styles.
-            if paragraph.get("bullet") is None or not stripped.endswith(":"):
-                _stop(
-                    section_number,
-                    paragraph_number,
-                    "inline bold, italic, or underline",
-                )
+            if not (
+                paragraph.get("bullet") is not None
+                and ":" in stripped
+                and style_problem == "inline bold, italic, or underline"
+                and stripped.split(":", 1)[0]
+                in {"Officers", "Trustees", "Not in attendance", "Others"}
+            ):
+                _stop(section_number, paragraph_number, style_problem)
 
         if paragraph.get("bullet") is not None:
             level = int((paragraph.get("bullet") or {}).get("nestingLevel") or 0)
             items.append({"kind": "bullet", "level": level, "text": stripped})
-        elif _whole_italic(runs, text):
+        elif _whole_italic(elements):
             items.append({"kind": "paragraph", "text": stripped, "italic": True})
         else:
             items.append({"kind": "paragraph", "text": stripped})
         paragraph_number += 1
 
-    if in_attendance and attendance_groups:
-        items.append(
-            {
-                "kind": "attendance",
-                "label": ATTENDANCE_LABEL,
-                "groups": attendance_groups,
-            }
+    if in_attendance:
+        _flush_attendance(items, attendance_groups, attendance_names)
+    if in_executive_session:
+        raise DraftReadError(
+            "transfer stopped: executive-session content needs the manual checklist"
         )
 
     raw = {"schemaVersion": 1, "items": items}
@@ -341,7 +360,22 @@ def normalized_plain_text(tab: dict[str, Any]) -> str:
         paragraph = element.get("paragraph")
         if not paragraph:
             continue
-        text = " ".join(paragraph_text(paragraph).split())
+        chunks = []
+        for run_el in paragraph.get("elements") or []:
+            if "textRun" not in run_el:
+                chunks.append("\ufffc")
+                continue
+            chunks.append((run_el.get("textRun") or {}).get("content") or "")
+        text = " ".join("".join(chunks).split())
+        if text:
+            lines.append(text)
+    return "\n".join(lines)
+
+
+def planned_plain_text(paragraphs: list[Any]) -> str:
+    lines = []
+    for paragraph in paragraphs:
+        text = " ".join((paragraph.text or "").split())
         if text:
             lines.append(text)
     return "\n".join(lines)

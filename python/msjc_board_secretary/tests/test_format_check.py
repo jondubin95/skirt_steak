@@ -994,39 +994,6 @@ class FormatCheckTests(unittest.TestCase):
             skipped_report.findings,
         )
 
-    def test_paragraph_mark_bold_fills_absent_list_style(self) -> None:
-        document = clean_document()
-        heading = _first_heading(document)
-        heading["paragraph"]["bullet"] = {"listId": "headings", "nestingLevel": 0}
-        document["tabs"][1]["documentTab"]["lists"]["headings"] = {
-            "listProperties": {"nestingLevels": [{}]}
-        }
-        heading["paragraph"]["elements"][0]["textRun"]["textStyle"]["bold"] = False
-        # The heading text stays regular. Only the paragraph mark is bold.
-        heading["paragraph"]["elements"].append(
-            {"textRun": {"content": "\n", "textStyle": {"bold": True}}}
-        )
-        report = _check(document)
-        self.assertFalse(
-            any("heading glyph bold" in finding for finding in report.findings),
-            report.findings,
-        )
-
-        mismatch = clean_document()
-        heading = _first_heading(mismatch)
-        heading["paragraph"]["bullet"]["textStyle"]["bold"] = False
-        heading["paragraph"]["elements"].append(
-            {"textRun": {"content": "\n", "textStyle": {"bold": True}}}
-        )
-        mismatch_report = _check(mismatch)
-        self.assertTrue(
-            any(
-                "heading glyph bold mismatch" in finding
-                for finding in mismatch_report.findings
-            ),
-            mismatch_report.findings,
-        )
-
     def test_proofread_flags_mechanical_errors_without_quoting_text(self) -> None:
         document = clean_document()
         bullet = next(

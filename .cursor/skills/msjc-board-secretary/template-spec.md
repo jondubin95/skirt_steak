@@ -29,7 +29,7 @@ Named styles on a typical source doc are not the minutes look (`HEADING_3` is 14
 
 Do not use the `BULLET_DISC_CIRCLE_SQUARE` preset in a hand edit. `disc_requests` is the pass that creates disc glyphs, and that pass currently sends `bulletPreset` `BULLET_DISC_CIRCLE_SQUARE`.
 
-Keep run (character formatting) distinct from the paragraph mark (paragraph formatting). `requests_for_replace` styles heading text and stops before the paragraph mark.
+Keep run (character formatting) distinct from the paragraph mark (paragraph formatting). `requests_for_replace` styles heading text and stops before the paragraph mark. The Docs API updates a list heading prefix to match the heading text style. Bolding only the heading paragraph mark does not keep the prefix bold while the heading text stays regular. Bolding the heading text and the paragraph mark together makes the prefix bold, and un-bolding the heading text reverts the prefix.
 
 Do not leave a section heading as only the raw `HEADING_3` named style. That named style is 14pt, 16pt above, and 4pt below. The format checker resolves a missing run size from the named style, so a copied heading that kept only `HEADING_3` is reported as 14pt.
 

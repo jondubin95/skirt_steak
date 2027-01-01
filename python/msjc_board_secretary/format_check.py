@@ -677,22 +677,6 @@ def _check_heading(
         )
 
     glyph_bold = _glyph_bold(item, lists)
-    mark_bold = _paragraph_mark_bold(item)
-    list_bold_explicit = _list_style_bold_explicit(item, lists)
-    if list_bold_explicit is False and mark_bold is True:
-        _append_once(
-            report.findings,
-            _finding(
-                index,
-                kind,
-                "heading glyph bold mismatch",
-                "list style and paragraph mark agree",
-                "list not bold, paragraph mark bold",
-                section_number,
-            ),
-        )
-    elif glyph_bold is None and mark_bold is not None:
-        glyph_bold = mark_bold
     if glyph_bold is None:
         if item.get("bullet") is not None and not reported_missing_glyph:
             report.could_not_check.append(
@@ -725,25 +709,6 @@ def _glyph_bold(item: dict[str, Any], lists: dict[str, Any]) -> bool | None:
     if 0 <= nesting < len(levels) and "bold" in (levels[nesting].get("textStyle") or {}):
         return bool(levels[nesting]["textStyle"]["bold"])
     return None
-
-
-def _list_style_bold_explicit(item: dict[str, Any], lists: dict[str, Any]) -> bool | None:
-    return _glyph_bold(item, lists)
-
-
-def _paragraph_mark_bold(item: dict[str, Any]) -> bool | None:
-    paragraph = item.get("paragraph") or {}
-    elements = paragraph.get("elements") or []
-    if not elements:
-        return None
-    last = (elements[-1].get("textRun") or {})
-    content = last.get("content") or ""
-    if not content.endswith("\n"):
-        return None
-    style = last.get("textStyle") or {}
-    if "bold" not in style:
-        return None
-    return bool(style["bold"])
 
 
 def _color_matches(rgb: tuple[float, float, float]) -> bool:

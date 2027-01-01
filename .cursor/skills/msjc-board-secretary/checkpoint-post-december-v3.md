@@ -10,9 +10,9 @@ Public repo. This note uses only fictional examples. No minutes text, member nam
 - Item D: lettered sub-heading and executive-session spacing documented; one trailing Docs blank ignored; bullet-nesting check added.
 - Item A: live-tab proofread helper used by `--check-format` and draft JSON warnings.
 - Item G: third person, no joke-as-proposal, attribution changes wait for Jon.
-- Item E: checker can read paragraph-mark bold; writer still styles heading text only. Spike disproved mark-only bold prefixes.
+- Item E: writer still styles heading text only. Spike disproved mark-only bold prefixes. The checker no longer treats a bold paragraph mark as a bold prefix.
 - Item H: `--input-tab` optional for saved-JSON writes; Notes and Executive Session tabs still refused as output; monthly setup recreates a missing Notes tab.
-- Item C: Draft reader, stop list, transfer mode, plain-text match, fallback checklist.
+- Item C: Draft reader, stop list, transfer mode, pre-write plain-text match, restorable JSON backup, fallback checklist. Executive-session discussion stops the transfer.
 
 ## Deviations
 
@@ -43,7 +43,7 @@ No spike check needs a human Docs UI step. `addDocumentTab` was not required.
 ## Verified vs untested
 
 Verified:
-- Unit suite: 146 tests, OK. `ruff check python/msjc_board_secretary` passed.
+- Unit suite: 153 tests, OK. `ruff check python/msjc_board_secretary` passed. Review fixes cover suggestion-key matching, transfer stops, and proofread exceptions.
 - Live fictional write of `sample_minutes.json` onto a throwaway doc with no Notes tab: write succeeded, format findings 0. Heading glyph bold could not be checked because the API omitted list bold. Heading font family was reported missing on that live read.
 - Spike checks above.
 

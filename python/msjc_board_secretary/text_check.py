@@ -15,7 +15,8 @@ _INITIAL = re.compile(r"\b[A-Z]\.")
 _DECIMAL = re.compile(r"\d+\.\d+")
 _ELLIPSIS = re.compile(r"\.\.\.|…")
 _URL = re.compile(r"https?://\S+|www\.\S+", re.IGNORECASE)
-_QUOTED = re.compile(r"\"[^\"]*\"|'[^']*'|“[^”]*”")
+_EMAIL = re.compile(r"\b\S+@\S+\.\S+\b")
+_QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”")
 _SKELETON = re.compile(
     r"\bTBD\b|\bTODO\b|Full board \(unassigned\)|^Delivered by\s*$",
     re.IGNORECASE,
@@ -24,14 +25,22 @@ _MISSING_SPACE = re.compile(r"[.!?,;:][A-Za-z]")
 _REPEATED_PUNCT = re.compile(r"([,.;:!?])\1+")
 _DOUBLE_SPACE = re.compile(r" {2,}")
 _REPEATED_WORD = re.compile(r"\b([A-Za-z']+)\s+\1\b", re.IGNORECASE)
-_FIRST_PERSON = re.compile(r"\b(?:we|our|ours|us)\b", re.IGNORECASE)
+_FIRST_PERSON = re.compile(r"\b(?:we|our|ours)\b", re.IGNORECASE)
 _REDACTED_MARKER = "Executive session concluded"
 
 
 def _mask_exceptions(text: str) -> str:
     masked = text
-    for pattern in (_URL, _QUOTED, _ELLIPSIS, _DECIMAL, _ABBREVIATION, _INITIAL):
-        masked = pattern.sub(lambda match: "x" * len(match.group(0)), masked)
+    for pattern in (
+        _URL,
+        _EMAIL,
+        _QUOTED,
+        _ELLIPSIS,
+        _DECIMAL,
+        _ABBREVIATION,
+        _INITIAL,
+    ):
+        masked = pattern.sub(lambda match: "§" * len(match.group(0)), masked)
     return masked
 
 
@@ -55,12 +64,9 @@ def proofread_paragraph(
         return []
     findings: list[str] = []
     label = location_label(section_number, paragraph_number, kind)
-    leading = text[:1]
-    if leading == " ":
+    if text[:1] == " ":
         findings.append(f"{label}: leading space: expected none, actual present")
-    if text[len(text.rstrip("\n")) :].startswith(" ") or (
-        text.rstrip("\n").endswith(" ")
-    ):
+    if text.rstrip("\n").endswith(" "):
         findings.append(f"{label}: trailing space: expected none, actual present")
     masked = _mask_exceptions(text)
     if _DOUBLE_SPACE.search(masked):

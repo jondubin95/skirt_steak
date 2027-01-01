@@ -6,7 +6,7 @@ Keep executive-session confidentiality. Do not paste minutes text, suggestion te
 
 ## Steps
 
-1. Read the output tab. List pending suggestions separately from open comments. Count them. Do not dump the text.
+1. Read the output tab with `SUGGESTIONS_INLINE`. Collect suggestion ids from keys that start with `suggested`. List comments with Drive `comments.list` and keep only unresolved ids. Count suggestions and comments separately. Do not dump the text.
 2. Flag any suggestion or comment that changes a fact, the meaning, or who is credited. Ask Jon before accepting those. A suggested attribution change waits for Jon's approval.
 3. Preview the tab as if every pending suggestion were accepted: `write_tab.py --preview-accepted-suggestions` with the document id, expected title, and output tab. Run the live-text proofread on that preview so pending suggestions do not double the text.
 4. Accept or reject only the exact suggestion ids Jon approved:
@@ -17,7 +17,5 @@ python python/msjc_board_secretary/write_tab.py --write --document-id DOC --expe
 
 The command sends `writeControl.requiredRevisionId` from the preceding read. An intervening edit aborts the batch. Inspect the printed result. A partial failure is not complete.
 5. After accepts, run `--check-format` and the live-text proofread again. A wording fix still follows SKILL.md Corrections.
-6. Reply to a comment as Jon only when asked, and keep the reply short. Resolve a review comment on your own once it is addressed. No extra approval step is required for that resolve.
+6. Reply to a comment as Jon only when asked, and keep the reply short. Resolve a review comment on your own once it is addressed, with Drive `replies.create` and `action=resolve`, or Docs `addCommentReply` with `commentAction` `RESOLVE`. `comments.update` does not resolve a comment. No extra approval step is required for that resolve.
 7. If suggestion accept or reject is blocked, stop and tell Jon. Do not fall back to an unrestricted Docs write.
-
-Live checks on a throwaway doc confirmed: default Docs reads show pending suggestion ids; Drive `comments.list` under `drive.file` sees open comments; `insertComment` works; resolve with Docs `addCommentReply` `RESOLVE` or Drive `replies.create` `action=resolve`; batched accept/reject returns empty replies, `suggestionResponses`, and `commentUpdateState` `ALL_SAVED`. A missing suggestion id fails the whole batch with HTTP 404 and leaves the other suggestion pending. Treat any other reply shape as a failure.

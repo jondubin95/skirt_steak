@@ -637,6 +637,72 @@ class WriteGuardTests(unittest.TestCase):
         self.assertEqual(summary["tabId"], "tab-test")
         self.assertGreaterEqual(len(client.updates), 1)
 
+    def test_suggestion_keys_include_live_docs_fields(self) -> None:
+        from msjc_board_secretary.review_guard import pending_suggestion_ids
+
+        self.assertEqual(
+            pending_suggestion_ids({"suggestedInsertionId": "s1"}),
+            ("s1",),
+        )
+        self.assertEqual(
+            pending_suggestion_ids({"suggestedListPropertiesChanges": {"s2": {}}}),
+            ("s2",),
+        )
+
+    def test_transfer_refuses_a_non_minutes_source_tab(self) -> None:
+        client = FakeDocs(_doc())
+        with self.assertRaises(WriteGuardError) as caught:
+            write_tab.perform_transfer(
+                client,
+                source_document_id="draft",
+                source_title=DOCUMENT_TITLE,
+                source_tab="Notes",
+                document_id="doc",
+                expected_title=DOCUMENT_TITLE,
+                output_tab="Test",
+            )
+        self.assertIn("Minutes", str(caught.exception))
+        self.assertEqual(client.updates, [])
+
+    def test_transfer_writes_a_clean_fictional_draft(self) -> None:
+        from msjc_board_secretary.tests.test_draft_reader import clean_tab
+
+        def indexed(tab: dict) -> dict:
+            cursor = 1
+            for element in tab["documentTab"]["body"]["content"]:
+                paragraph = element.get("paragraph") or {}
+                text = "".join(
+                    (run.get("textRun") or {}).get("content") or ""
+                    for run in paragraph.get("elements") or []
+                )
+                element["startIndex"] = cursor
+                element["endIndex"] = cursor + max(len(text), 1)
+                cursor = element["endIndex"]
+            return tab
+
+        source = indexed(clean_tab())
+        target = indexed(clean_tab())
+        target["tabProperties"] = {"title": "Test", "tabId": "tab-test"}
+        client = FakeDocs(
+            {
+                "title": DOCUMENT_TITLE,
+                "revisionId": "rev-1",
+                "tabs": [source, target],
+            }
+        )
+        summary = write_tab.perform_transfer(
+            client,
+            source_document_id="draft",
+            source_title=DOCUMENT_TITLE,
+            source_tab="Minutes",
+            document_id="doc",
+            expected_title=DOCUMENT_TITLE,
+            output_tab="Test",
+        )
+        self.assertEqual(summary["mode"], "transfer")
+        self.assertTrue(summary["plainTextMatch"])
+        self.assertGreaterEqual(len(client.updates), 1)
+
     def test_executive_session_tab_is_refused(self) -> None:
         with self.assertRaises(WriteGuardError) as caught:
             write_tab.refuse_notes_output("Executive Session")

@@ -36,6 +36,7 @@ from msjc_board_secretary.draft_check import draft_check_warnings  # noqa: E402
 from msjc_board_secretary.draft_reader import (  # noqa: E402
     DraftReadError,
     normalized_plain_text,
+    planned_plain_text,
     read_minutes_tab,
 )
 from msjc_board_secretary.format_check import (  # noqa: E402
@@ -365,6 +366,16 @@ def perform_write(
     output_tab: str,
 ) -> dict[str, Any]:
     refuse_notes_output(output_tab)
+    reasons: list[str] = []
+    conflicts = absent_speaker_conflicts(document)
+    if conflicts:
+        reasons.append(
+            "marked not in attendance and credited with a speaking part: "
+            + ", ".join(conflicts)
+        )
+    reasons.extend(minutes_shape_errors(document))
+    if reasons:
+        raise WriteGuardError("refusing the minutes: " + "; ".join(reasons))
     paragraphs = document_to_paragraphs(document)
     preflight_paragraphs(paragraphs)
     doc = client.get_document(document_id)
@@ -567,6 +578,8 @@ def perform_transfer(
 ) -> dict[str, Any]:
     """Parse an approved Draft tab and rewrite the main Minutes tab."""
     refuse_notes_output(output_tab)
+    if source_tab.strip().casefold() != "minutes":
+        raise WriteGuardError("transfer source tab must be Minutes")
     source_doc = client.get_document(source_document_id)
     if str(source_doc.get("title") or "") != source_title:
         raise WriteGuardError(
@@ -581,20 +594,27 @@ def perform_transfer(
     except DraftReadError as exc:
         raise WriteGuardError(str(exc)) from exc
     document = load_minutes_document(raw)
-    backup_dir = Path(tempfile.mkdtemp(prefix="msjc-transfer-"))
-    backup_path = backup_dir / "pre-transfer-main.json"
+    planned = planned_plain_text(document_to_paragraphs(document))
+    draft_text = normalized_plain_text(source)
+    if planned != draft_text:
+        raise WriteGuardError(
+            "transfer stopped: parsed Draft text does not match the live Draft tab"
+        )
     target_doc = client.get_document(document_id)
     target = find_tab(target_doc.get("tabs") or [], output_tab)
-    backup_path.write_text(
-        json.dumps(
-            {
-                "title": target_doc.get("title"),
-                "revisionId": target_doc.get("revisionId"),
-                "tab": target,
-            }
-        ),
-        encoding="utf-8",
+    target_comments = open_comments_or_refuse(
+        client, document_id, "transfer the Draft tab"
     )
+    try:
+        previous_raw = read_minutes_tab(target, open_comments=target_comments)
+    except DraftReadError as exc:
+        raise WriteGuardError(
+            "transfer stopped: current main tab cannot be saved as restorable JSON"
+        ) from exc
+    previous_document = load_minutes_document(previous_raw)
+    backup_dir = Path(tempfile.mkdtemp(prefix="msjc-transfer-"))
+    backup_path = backup_dir / "pre-transfer-main.json"
+    backup_path.write_text(json.dumps(previous_raw), encoding="utf-8")
     summary = perform_write(
         client,
         document,
@@ -605,12 +625,19 @@ def perform_transfer(
     )
     after = client.get_document(document_id)
     written = find_tab(after.get("tabs") or [], output_tab)
-    draft_text = normalized_plain_text(source)
     main_text = normalized_plain_text(written)
-    if draft_text != main_text:
+    if planned != main_text:
+        perform_write(
+            client,
+            previous_document,
+            document_id=document_id,
+            expected_title=expected_title,
+            input_tab="",
+            output_tab=output_tab,
+        )
         raise WriteGuardError(
-            "transfer plain-text check failed; restore from the pre-transfer backup "
-            f"at {backup_path}"
+            "transfer plain-text check failed; the main tab was restored from "
+            f"the pre-transfer backup at {backup_path}"
         )
     summary["mode"] = "transfer"
     summary["backupPath"] = str(backup_path)

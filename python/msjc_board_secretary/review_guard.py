@@ -10,24 +10,11 @@ from typing import Any
 
 from .schema import WriteGuardError
 
-SUGGESTION_ID_KEYS = (
-    "suggestedInsertionIds",
-    "suggestedDeletionIds",
-    "suggestedTextStyleChanges",
-    "suggestedParagraphStyleChanges",
-    "suggestedBulletChanges",
-    "suggestedListChanges",
-    "suggestedNamedStyleChanges",
-    "suggestedTableCellStyleChanges",
-    "suggestedTableRowStyleChanges",
-    "suggestedDocumentStyleChanges",
-)
-
 
 def _collect_suggestion_ids(node: Any, found: set[str]) -> None:
     if isinstance(node, dict):
         for key, value in node.items():
-            if key in SUGGESTION_ID_KEYS:
+            if str(key).startswith("suggested"):
                 if isinstance(value, list):
                     found.update(str(item) for item in value if item)
                 elif isinstance(value, dict):
@@ -84,10 +71,10 @@ def refuse_if_review_open(
     if suggestion_ids:
         reasons.append(f"{len(suggestion_ids)} pending suggestion(s)")
     if comment_ids:
-        reasons.append(f"{len(comment_ids)} open comment(s)")
+        reasons.append(f"{len(comment_ids)} open comment(s) on the document")
     if reasons:
         raise WriteGuardError(
-            f"refusing to {action}: target tab has " + " and ".join(reasons)
+            f"refusing to {action}: " + " and ".join(reasons)
         )
 
 
@@ -117,7 +104,10 @@ def inspect_suggestion_batch_response(
             "partial failure is not complete"
         )
     suggestion_responses = response.get("suggestionResponses")
-    if not isinstance(suggestion_responses, list) or len(suggestion_responses) != expected_count:
+    if (
+        not isinstance(suggestion_responses, list)
+        or len(suggestion_responses) != expected_count
+    ):
         raise WriteGuardError(
             "suggestionResponses count did not match the request; "
             "partial failure is not complete"

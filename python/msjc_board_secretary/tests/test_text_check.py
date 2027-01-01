@@ -33,12 +33,19 @@ class TextCheckTests(unittest.TestCase):
             [],
         )
         self.assertEqual(self._check("The packet is at https://example.test/a.b"), [])
+        self.assertEqual(self._check("J. K. Hale said the hall is open."), [])
+        self.assertEqual(self._check("Write to clerk@example.test today."), [])
+        self.assertEqual(self._check("US flags were posted."), [])
 
     def test_quoted_policy_we_is_exempt(self) -> None:
         self.assertEqual(
             self._check('The policy says "we will post the schedule."'),
             [],
         )
+
+    def test_apostrophes_do_not_hide_first_person(self) -> None:
+        findings = self._check("Don't hide we between apostrophes, the board said.")
+        self.assertTrue(any("first-person wording" in item for item in findings))
 
     def test_mechanical_errors_are_flagged_without_the_sentence(self) -> None:
         findings = self._check(" The board  agreed,, and and we left.", bullet=True)

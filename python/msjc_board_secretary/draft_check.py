@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+from .text_check import proofread_paragraph
 from .schema import (
     MinutesDocument,
     _ABSENCE_CATEGORIES,
@@ -283,8 +284,6 @@ def _loaded_word_warnings(texts: tuple[tuple[str, str], ...]) -> list[str]:
 
 
 def _json_proofread_warnings(document: MinutesDocument) -> list[str]:
-    from .text_check import proofread_paragraph
-
     warnings: list[str] = []
     section_number = 0
     paragraph_number = 0
